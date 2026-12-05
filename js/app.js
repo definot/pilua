@@ -22,6 +22,7 @@
     p.sprites = (p.sprites || []).map(prepSprite);
     p.scripts = Array.isArray(p.scripts) ? p.scripts : d.scripts;
     p.maps = Array.isArray(p.maps) ? p.maps : [];
+    p.solid = Array.isArray(p.solid) ? p.solid : [];
     const hadScale = p.game && p.game.scale;
     p.game = Object.assign({}, d.game, p.game);
     p.hardware = Object.assign({}, d.hardware, p.hardware);
@@ -880,6 +881,7 @@
   }
   function renameInMaps(oldName, newName) {
     if (oldName === newName || !P.maps) return;
+    if (P.solid) P.solid = P.solid.map(n => n === oldName ? newName : n);
     for (const m of P.maps) for (let i = 0; i < m.cells.length; i++) if (m.cells[i] === oldName) m.cells[i] = newName;
   }
   // a small canvas of a sprite's first frame, at its own pixel size (drawn scaled up)
@@ -903,10 +905,17 @@
       const c = sprCanvas(s); const cc = document.createElement('canvas'); cc.width = c.width; cc.height = c.height;
       cc.getContext('2d').drawImage(c, 0, 0); cc.style.width = cc.style.height = '24px';
       b.appendChild(cc); const sp = document.createElement('span'); sp.textContent = s.name; b.appendChild(sp);
-      b.title = s.name + ' (' + s.w + '×' + s.h + ')';
+      const solid = P.solid.includes(s.name);
+      b.title = s.name + ' (' + s.w + '×' + s.h + ')' + (solid ? ' - solid' : '');
+      if (solid) b.classList.add('solid');
       b.onclick = () => { mapTile = s.name; if (mapTool === 'erase') setMapTool('paint'); renderMapEditor(); };
       tl.appendChild(b);
     }
+    // "solid" tick for the chosen tile: solid tiles stop move_and_collide
+    const sb = $('#mapSolid');
+    sb.hidden = !mapTile;
+    $('#mapSolidName').textContent = mapTile || '';
+    $('#mapSolidChk').checked = !!mapTile && P.solid.includes(mapTile);
     $('#mapUsage').textContent = 'map("' + m.name + '", 0, 0)   -- draw it\n' +
       'tile_at("' + m.name + '", x, y)  -- sprite name there\n  (nil = empty)\n' +
       'set_tile("' + m.name + '", x, y, "' + (mapTile || 'coin') + '")\nset_tile("' + m.name + '", x, y, nil)';
@@ -997,6 +1006,12 @@
   $('#mapH').onchange = (e) => resizeMap(P.maps[curMap].w, +e.target.value);
   $('#mapTile').onchange = (e) => { const m = P.maps[curMap]; if (m) { m.tile = +e.target.value; save(); renderLists(); renderMapEditor(); } };
   $('#addMap').onclick = () => createMap();
+  $('#mapSolidChk').onchange = (e) => {
+    if (!mapTile) return;
+    P.solid = P.solid.filter(n => n !== mapTile);
+    if (e.target.checked) P.solid.push(mapTile);
+    save(); renderMapEditor();
+  };
   $('#mapDel').onclick = () => {
     const m = P.maps[curMap]; if (!m) return;
     if (!confirm('Delete map "' + m.name + '"? This can\'t be undone.')) return;
@@ -1085,6 +1100,7 @@
         ${num('Game width (px)', 'game', 'w', { min: 8 })}
         ${num('Game height (px)', 'game', 'h', { min: 8 })}
         <label class="field"><span>&nbsp;</span><button id="fitGame" type="button">Fit to screen</button></label>
+        <label class="field"><span>&nbsp;</span><button id="screenTest" type="button" title="Show a test picture on the board's screen with these settings">Test the screen</button></label>
         ${num('Frames per second', 'game', 'fps', { min: 1 })}
         ${num('Border colour (0-15)', 'game', 'border', { min: 0 })}
       </div>
@@ -1119,6 +1135,20 @@
       save(); renderHardware(); screenChanged();
     };
     $('#fitGame').onclick = () => { fitGame(false); save(); renderHardware(); screenChanged(); };
+    $('#screenTest').onclick = async () => {
+      if (uploading) return;
+      if (!serial.supported) { log('This browser cannot talk to USB devices. Use Microsoft Edge or Chrome.', 'err'); return; }
+      if (!(await ensureConnected())) return;
+      uploading = true;
+      log('screen test: colour bars, a white border, a cross and some text should appear for a few seconds...', 'info');
+      try {
+        const files = PicoExport.buildFiles(P).filter(f => /^pge(_\d+)?\.py$/.test(f.name));
+        const cfg = Object.assign(PicoExport.hwConfig(P), { sprites: null });
+        await serial.screenTest(cfg, files, (m) => log(m, 'info'));
+        log('did you see it? if the screen stayed dark or the picture is shifted, try another preset, the offsets or the pins.', 'ok');
+      } catch (e) { log('screen test failed: ' + e.message, 'err'); }
+      finally { uploading = false; }
+    };
   }
   // keep the scaled game inside the display
   function clampGame() {
@@ -1295,7 +1325,7 @@
     try {
       G.c = 0; const g = compiled(machine.api, PicoRuntimeJS.RT);
       // _init/_update/_draw, or microStudio-style init/update/draw
-      game = { _init: g._init || g.init, _update: g._update || g.update, _draw: g._draw || g.draw };
+      game = { _init: g._init || g.init, _update: g._update || g.update, _draw: g._draw || g.draw, $get: g.$get };
       if (game._init) { G.c = 0; game._init(); }
     }
     catch (e) { reportError(e, 'Runtime'); return; }
@@ -1304,6 +1334,7 @@
     log('> running ' + P.name, 'ok');
     const frameMs = 1000 / P.game.fps;
     let last = performance.now(), acc = 0, frames = 0, fpsT = last;
+    let curScene = null, sceneFns = { u: game._update, d: game._draw };
     const loop = (now) => {
       if (!running) return;
       acc += Math.min(now - last, 250); last = now;
@@ -1312,8 +1343,18 @@
         acc -= frameMs; stepped = true;
         try {
           machine.poll();
-          G.c = 0; if (game._update) game._update();
-          G.c = 0; if (game._draw) game._draw();
+          if (machine.scene !== curScene) {
+            // scene("name") was called: from now on run name_update / name_draw (name_init once)
+            curScene = machine.scene;
+            if (curScene === null) sceneFns = { u: game._update, d: game._draw };
+            else {
+              sceneFns = { u: game.$get(curScene + '_update'), d: game.$get(curScene + '_draw') };
+              if (!sceneFns.u && !sceneFns.d) throw new Error('scene "' + curScene + '" needs a function ' + curScene + '_update or ' + curScene + '_draw');
+              const fi = game.$get(curScene + '_init'); if (fi) { G.c = 0; fi(); }
+            }
+          }
+          G.c = 0; if (sceneFns.u) sceneFns.u();
+          G.c = 0; if (sceneFns.d) sceneFns.d();
         } catch (e) { reportError(e, 'Runtime'); stopGame(); return; }
         frames++;
         if (acc > frameMs * 3) acc = 0;
@@ -1563,6 +1604,10 @@
       ['map("level1", x, y)', 'Draw a map from the map editor (Maps in the sidebar). Only the part on screen is drawn; <code>camera()</code> scrolls it.'],
       ['tile_at("level1", x, y)', 'The sprite name at that pixel of the map, or nil when it\'s empty: <code>if tile_at("level1", px, py) == "wall" then</code>. (For a map drawn at 0, 0.)'],
       ['set_tile("level1", x, y, "coin")', 'Change a tile while the game runs; <code>nil</code> empties it (e.g. a collected coin).'],
+      ['x, y = move_and_collide("level1", x, y, dx, dy, [w], [h])', 'Move a w×h box (default: one tile) by dx, dy and stop it at <b>solid</b> tiles (tick "solid" for a tile in the map editor). Also returns hit_x, hit_y: <code>x, y, hitx, hity = move_and_collide(...)</code>, e.g. hit_y while falling = on the ground.'],
+      ['solid_at("level1", x, y)', 'true if that pixel of the map is a solid tile.'],
+      ['follow(x, y, [smooth], [map])', 'Camera that glides after (x, y), keeping it in the middle of the screen. smooth: 0.05 slow ... 1 instant (default 0.15). Give the map name to stop at its edges. Call <code>camera()</code> after drawing the world, before the score.'],
+      ['scene("menu")', 'Switch scene: from the next frame PiLua calls <code>menu_init()</code> once, then <code>menu_update()</code> and <code>menu_draw()</code> instead of <code>_update</code> / <code>_draw</code>. <code>scene()</code> goes back to <code>_update</code> / <code>_draw</code>.'],
       ['beep(note, [ms], [volume])', 'Play a note: <code>beep("C5", 100)</code> or a frequency <code>beep(880)</code>. Notes like "A4" "F#5" "Bb3". <code>beep()</code> stops. The game keeps running. On the Pico it needs a buzzer: set its pin in Hardware settings.'],
       ['tune("C4 E4 G4 C5:2", [ms], [volume])', 'Play notes one after another (ms each, default 150). <code>:2</code> = twice as long, "R" = a rest.'],
       ['lerp(a, b, t)', 'The value t of the way from a to b (0 = a, 1 = b, 0.5 = halfway). Every frame, <code>z = lerp(z, target, 0.1)</code> glides z smoothly to target: great for smooth zooms, cameras and health bars.'],
@@ -1682,7 +1727,7 @@ GP13  →  BL (backlight)
     const was = P.scripts[curScript];
     const scripts = p.scripts.map(rs => { const loc = scriptById(rs.id); if (loc) { loc.name = rs.name; return loc; } return { id: rs.id, name: rs.name, code: rs.code || '' }; });
     const q = normalize(Object.assign({}, p, { scripts: [] }));
-    P.maps = q.maps; P.sprites = q.sprites; P.palette = q.palette; P.game = q.game; P.hardware = q.hardware; P.transparent = q.transparent; P.name = q.name;
+    P.maps = q.maps; P.solid = q.solid; P.sprites = q.sprites; P.palette = q.palette; P.game = q.game; P.hardware = q.hardware; P.transparent = q.transparent; P.name = q.name;
     P.scripts = scripts;
     $('#projName').value = P.name;
     curSprite = Math.min(curSprite, Math.max(0, P.sprites.length - 1));
@@ -1794,6 +1839,35 @@ GP13  →  BL (backlight)
   };
   window.addEventListener('beforeunload', () => { if (mpSess) mpSess.leave(); });
 
+  // ------------------------------------------------------------------ share links
+  // Share copies a link with the whole project packed into it (compressed), so whoever opens it gets
+  // your game ready to play and remix. Nothing is uploaded anywhere: it all lives in the link.
+  const SITE = 'https://definot.github.io/pilua/';
+  $('#btnShare').onclick = async () => {
+    try {
+      const code = await PFMulti.pack(JSON.parse(JSON.stringify(P)));
+      const base = /^https?:$/.test(location.protocol) && !/^(127\.0\.0\.1|localhost)$/.test(location.hostname) ? location.href.split('#')[0] : SITE;
+      const url = base + '#p=' + code;
+      try { await navigator.clipboard.writeText(url); } catch (e) { prompt('Copy this link:', url); }
+      toast('Link copied!');
+      log('share link copied (' + url.length + ' characters). Whoever opens it gets "' + P.name + '" with all its code, sprites and maps.', 'ok');
+      if (url.length > 2000) log('that link is too long for one Discord message (2000 max): send it as a .txt file, or use Save and send the project file.', 'info');
+    } catch (e) { log('could not make a share link: ' + e.message, 'err'); }
+  };
+  async function openSharedLink() {
+    const m = /#p=(PILUA-[A-Za-z0-9_-]+)/.exec(location.hash);
+    if (!m) return;
+    history.replaceState(null, '', location.href.split('#')[0]);
+    let p;
+    try { p = await PFMulti.unpack(m[1]); } catch (e) { log('that share link is broken or cut off: ' + e.message, 'err'); return; }
+    if (!p || !Array.isArray(p.scripts)) { log('that share link has no project in it.', 'err'); return; }
+    if (!confirm('Open the shared project "' + (p.name || 'Untitled') + '"?\n\nYour current project is kept as a backup (open the file you saved, or Undo by reloading the backup).')) return;
+    try { localStorage.setItem('pilua.project.before-share', JSON.stringify(P)); } catch (e) { }
+    loadProject(normalize(p));
+    toast('Opened ' + P.name + ' - press F5 to play');
+    log('opened the shared project "' + P.name + '". press F5 (Run) to play it.', 'ok');
+  }
+
   // ------------------------------------------------------------------ boot
   function loadProject(p) {
     stopGame(true);
@@ -1805,6 +1879,7 @@ GP13  →  BL (backlight)
   }
   renderHelp();
   loadProject(loadInitial());
+  openSharedLink();
   serialUI();
   if (!hasCM) log('no internet, so the code editor is plain text for now.', 'info');
   log('pilua v0.1 ready.', 'info');

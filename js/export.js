@@ -327,7 +327,8 @@
       for (let i = 0; i < m.w * m.h; i++) { const v = m.cells[i] ? (idx.get(m.cells[i]) || 0) : 0; hex += (v < 16 ? '0' : '') + v.toString(16); }
       return '  {name = "' + String(m.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", w = ' + m.w + ', h = ' + m.h + ', t = ' + (m.tile || 8) + ', cells = "' + hex + '"}';
     });
-    return { name: 'maps', code: '-- made by PiLua from the map editor\nload_maps({\n' + items.join(',\n') + '\n})\n' };
+    const solid = (project.solid || []).filter(n => idx.has(n)).join(',');
+    return { name: 'maps', code: '-- made by PiLua from the map editor\nload_maps({\n' + items.join(',\n') + '\n}' + (solid ? ', "' + solid + '"' : '') + ')\n' };
   }
   // the Lua scripts of a project, ready for the converter (maps first, then yours in list order)
   function scriptsOf(project) {
@@ -655,6 +656,44 @@
         return new Uint8Array(bytes);
       });
     }
+    // screen test: draws colour bars, the screen's edges and some text with these settings, using the
+    // engine already on the board. Then the board restarts into its normal program after a few seconds.
+    async screenTest(cfg, engineFiles, log) {
+      await this.enterRaw();
+      try {
+        const has = (await this.exec("import os\nprint('pge.py' in os.listdir())")).trim();
+        if (has !== 'True') {
+          log('the board has no PiLua engine yet: copying it over first (only needed once)...');
+          for (const f of engineFiles) await this.writeFile(f.name, f.data);
+        }
+        const code = [
+          'import gc, pge',
+          'gc.collect()',
+          'pge.setup(' + JSON.stringify(cfg).replace(/\bnull\b/g, 'None').replace(/\btrue\b/g, 'True').replace(/\bfalse\b/g, 'False') + ')',
+          'W, H = pge.SCREEN_W, pge.SCREEN_H',
+          'pge.cls(0)',
+          'for i in range(8):',
+          '    pge.rectfill(i * W // 8, 0, W // 8 + 1, H * 2 // 3, i + 8)',
+          'pge.rect(0, 0, W, H, 7)',
+          'pge.line(0, 0, W - 1, H - 1, 6)',
+          'pge.line(W - 1, 0, 0, H - 1, 6)',
+          "pge.print_('PILUA SCREEN TEST', 2, H * 2 // 3 + 3, 7)",
+          "pge.print_(str(W) + 'x' + str(H), 2, H * 2 // 3 + 10, 10)",
+          'pge._show()',
+          "print('shown')",
+        ].join('\n');
+        const out = await this.exec(code, 20000);
+        if (!/shown/.test(out)) throw new Error(out.trim() || 'no answer from the board');
+      } finally {
+        await this.write('\x02');
+        await sleep(100);
+        this.capture = false;
+        this.buf = '';
+      }
+      // leave the picture up for a few seconds, then restart the board's own program
+      setTimeout(() => { this.write('\x04').catch(() => { }); }, 6000);
+    }
+
     async deleteFile(name) {
       return this.withRaw(() => this.exec('import os\nos.remove(' + JSON.stringify(name) + ')'));
     }

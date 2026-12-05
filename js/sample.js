@@ -69,6 +69,9 @@ end
                  touching("player", px, py, "coin", cx, cy)
 
  MAPS            map("level1", 0, 0)   tile_at("level1", x, y)
+                 x, y = move_and_collide("level1", x, y, dx, dy, w, h)
+                 follow(x, y, 0.15, "level1")   (camera after the player)
+ SCENES          scene("menu") -> menu_init / menu_update / menu_draw
  (Maps folder)   set_tile("level1", x, y, "coin")  / nil = empty
 
  SOUND           beep("C5", 100)   tune("C4 E4 G4 C5:2", 150)

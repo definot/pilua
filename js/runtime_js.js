@@ -240,6 +240,8 @@
       this.mkeys = 0; this.mclick = 0; this.mnow = 0; this.mprev = 0;
       this.macc = 0; this.mwheel = 0;
       this.maps = new Map();           // maps from the map editor (load_maps)
+      this.solid = new Set();          // sprite numbers (+1) that are solid
+      this.scene = null; this.fol = null;
       this.snd = { end: 0, q: [], ctx: null, osc: null, gain: null };   // beep / tune   // scroll wheel: steps collected since the last frame / this frame's steps
       this.t0 = performance.now();
       this.log = opts.log || console.log;
@@ -369,8 +371,43 @@
         // sound (in the preview: through the computer's speakers)
         beep: (note, ms = 150, vol = 50) => M.sndBeep(note, ms, vol),
         tune: (notes, ms = 150, vol = 50) => M.sndTune(tostring(notes), ms, vol),
+        // solid tiles, move_and_collide, follow, scene (the same rules as on the Pico)
+        solid_at: (name, x, y) => { const m = M.maps.get(name); if (!m) err('unknown map ' + tostring(name)); return M.hitBox(m, x, y, x + 1, y + 1); },
+        move_and_collide: (name, x, y, dx, dy, bw, bh) => {
+          const m = M.maps.get(name); if (!m) err('unknown map ' + tostring(name));
+          const t = m.t; bw = bw === undefined ? t : bw; bh = bh === undefined ? t : bh;
+          let hx = false, hy = false;
+          if (dx) {
+            const n = Math.floor(Math.abs(dx) / (t / 2)) + 1, s = dx / n;
+            for (let i = 0; i < n; i++) {
+              const nx = x + s;
+              if (M.hitBox(m, nx, y, nx + bw, y + bh)) { hx = true; x = s > 0 ? F((nx + bw) / t) * t - bw : (F(nx / t) + 1) * t; break; }
+              x = nx;
+            }
+          }
+          if (dy) {
+            const n = Math.floor(Math.abs(dy) / (t / 2)) + 1, s = dy / n;
+            for (let i = 0; i < n; i++) {
+              const ny = y + s;
+              if (M.hitBox(m, x, ny, x + bw, ny + bh)) { hy = true; y = s > 0 ? F((ny + bh) / t) * t - bh : (F(ny / t) + 1) * t; break; }
+              y = ny;
+            }
+          }
+          return [x, y, hx, hy];
+        },
+        follow: (x, y, smooth = 0.15, name) => {
+          let tx = x - M.W / 2, ty = y - M.H / 2;
+          if (name !== undefined && name !== null) {
+            const m = M.maps.get(name); if (!m) err('unknown map ' + tostring(name));
+            tx = Math.max(0, Math.min(tx, m.w * m.t - M.W)); ty = Math.max(0, Math.min(ty, m.h * m.t - M.H));
+          }
+          if (!M.fol) M.fol = [tx, ty]; else { M.fol[0] += (tx - M.fol[0]) * smooth; M.fol[1] += (ty - M.fol[1]) * smooth; }
+          M.cx = F(M.fol[0]); M.cy = F(M.fol[1]);
+        },
+        scene: (name) => { M.scene = (name === undefined || name === null || name === false) ? null : String(name); },
         // maps from the map editor
-        load_maps: (lst) => {
+        load_maps: (lst, solid) => {
+          if (solid) for (const n of tostring(solid).split(',')) { const r = M.sprNames.get(n); if (r) M.solid.add(r[0] + 1); }
           for (let i = 1; ; i++) {
             const m = lst.get(i); if (m === undefined) break;
             const hex = m.get('cells'), cells = new Uint8Array(hex.length / 2);
@@ -491,6 +528,16 @@
       this.bprev = this.bnow; this.bnow = this.keys;
       this.mprev = this.mnow; this.mnow = this.mkeys | this.mclick; this.mclick = 0;
       this.mwheel = this.macc; this.macc = 0;
+    }
+    // any solid tile under the box (x0, y0) .. (x1, y1)?  (outside the map counts as open)
+    hitBox(m, x0, y0, x1, y1) {
+      const t = m.t;
+      for (let r = Math.floor(y0 / t); r <= Math.floor((y1 - 0.001) / t); r++) {
+        if (r < 0 || r >= m.h) continue;
+        for (let c = Math.floor(x0 / t); c <= Math.floor((x1 - 0.001) / t); c++)
+          if (c >= 0 && c < m.w && this.solid.has(m.cells[r * m.w + c])) return true;
+      }
+      return false;
     }
     // ---- sound in the preview (Web Audio, square wave like a buzzer); same timing rules as the Pico
     noteHz(n) {

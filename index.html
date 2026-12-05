@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
-<link rel="stylesheet" href="css/style.css?v=68">
+<link rel="stylesheet" href="css/style.css?v=69">
 </head>
 <body>
 <div class="menubar" id="menubar">
@@ -35,6 +35,7 @@
   <button id="btnUpload" class="accent" title="Convert to MicroPython and upload over USB"><i class="ico" data-i="up"></i> Upload to Pico</button>
   <span class="sep"></span>
   <span id="mpPlayers" class="mpplayers"></span>
+  <button id="btnShare" title="Copy a link that opens this whole project (code, sprites, maps) on the PiLua website">Share</button>
   <button id="btnMulti" title="Code together with friends on other computers"><i class="ico" data-i="users"></i> Multiplayer</button>
   <input type="file" id="fileOpen" accept=".json" hidden>
 </header>
@@ -145,6 +146,7 @@
           <div class="panel">
             <div class="ptitle">Tiles <span class="hint">pick a sprite to paint with</span></div>
             <div id="mapTiles" class="maptiles"></div>
+            <label id="mapSolid" class="mapsolid" title="Solid tiles stop move_and_collide (walls, floors)"><input type="checkbox" id="mapSolidChk"> <b id="mapSolidName"></b> is solid (a wall)</label>
           </div>
           <div class="panel small">
             <div class="ptitle">Use it in Lua</div>
@@ -273,17 +275,17 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
-<script src="js/icons.js?v=68"></script>
-<script src="js/lua_parser.js?v=68"></script>
-<script src="js/transpiler.js?v=68"></script>
-<script src="js/font.js?v=68"></script>
-<script src="js/runtime_js.js?v=68"></script>
-<script src="js/runtime_py.js?v=68"></script>
-<script src="js/export.js?v=68"></script>
-<script src="js/sample.js?v=68"></script>
-<script src="js/examples.js?v=68"></script>
-<script src="js/hints.js?v=68"></script>
-<script src="js/multiplayer.js?v=68"></script>
-<script src="js/app.js?v=68"></script>
+<script src="js/icons.js?v=69"></script>
+<script src="js/lua_parser.js?v=69"></script>
+<script src="js/transpiler.js?v=69"></script>
+<script src="js/font.js?v=69"></script>
+<script src="js/runtime_js.js?v=69"></script>
+<script src="js/runtime_py.js?v=69"></script>
+<script src="js/export.js?v=69"></script>
+<script src="js/sample.js?v=69"></script>
+<script src="js/examples.js?v=69"></script>
+<script src="js/hints.js?v=69"></script>
+<script src="js/multiplayer.js?v=69"></script>
+<script src="js/app.js?v=69"></script>
 </body>
 </html>

@@ -876,7 +876,11 @@ def _sound_tick():
 _maps = {}
 _snames = None
 
-def load_maps(lst):
+def load_maps(lst, solid=None):
+    if solid:
+        for n in tostring(solid).split(','):
+            if n in _spr_names:
+                _solid.add(_spr_names[n][0] + 1)
     i = 1
     while True:
         m = lst.get(i)
@@ -890,6 +894,80 @@ def _mapget(name):
     if m is None:
         raise LuaError('unknown map ' + tostring(name))
     return m
+
+# solid tiles (ticked "solid" in the map editor) and moving without going through them
+_solid = set()
+
+def _hit(cells, w, h, t, x0, y0, x1, y1):
+    # any solid tile under the box from (x0, y0) up to (x1, y1)?  (outside the map counts as open)
+    for r in range(int(y0 // t), int((y1 - 0.001) // t) + 1):
+        if r < 0 or r >= h:
+            continue
+        b = r * w
+        for c in range(int(x0 // t), int((x1 - 0.001) // t) + 1):
+            if 0 <= c < w and cells[b + c] in _solid:
+                return True
+    return False
+
+def solid_at(name, x, y):
+    w, h, t, cells = _mapget(name)
+    return _hit(cells, w, h, t, x, y, x + 1, y + 1)
+
+# x, y, hit_x, hit_y = move_and_collide("level1", x, y, dx, dy, [w], [h])
+# moves a w x h box by (dx, dy) and stops it at solid tiles. hit_x / hit_y say if it bumped.
+def move_and_collide(name, x, y, dx, dy, bw=None, bh=None):
+    w, h, t, cells = _mapget(name)
+    bw = t if bw is None else bw
+    bh = t if bh is None else bh
+    hx = hy = False
+    if dx:
+        n = int(abs(dx) // (t / 2)) + 1
+        s = dx / n
+        for i in range(n):
+            nx = x + s
+            if _hit(cells, w, h, t, nx, y, nx + bw, y + bh):
+                hx = True
+                x = int((nx + bw) // t) * t - bw if s > 0 else (int(nx // t) + 1) * t
+                break
+            x = nx
+    if dy:
+        n = int(abs(dy) // (t / 2)) + 1
+        s = dy / n
+        for i in range(n):
+            ny = y + s
+            if _hit(cells, w, h, t, x, ny, x + bw, ny + bh):
+                hy = True
+                y = int((ny + bh) // t) * t - bh if s > 0 else (int(ny // t) + 1) * t
+                break
+            y = ny
+    return x, y, hx, hy
+
+# follow(x, y, [smooth], [map]): the camera glides after (x, y) and keeps it in the middle of the
+# screen; give a map's name and it also stops at the map's edges.
+_fol = None
+
+def follow(x, y, smooth=0.15, name=None):
+    global _fol
+    tx = x - _W / 2
+    ty = y - _H / 2
+    if name is not None:
+        w, h, t, cells = _mapget(name)
+        tx = max(0, min(tx, w * t - _W))
+        ty = max(0, min(ty, h * t - _H))
+    if _fol is None:
+        _fol = [tx, ty]
+    else:
+        _fol[0] += (tx - _fol[0]) * smooth
+        _fol[1] += (ty - _fol[1]) * smooth
+    camera(_fol[0], _fol[1])
+
+# scenes: scene("menu") makes PiLua call menu_init() once, then menu_update() / menu_draw()
+# every frame instead of _update / _draw. scene() goes back to _update / _draw.
+_scene = None
+
+def scene(name=None):
+    global _scene
+    _scene = name
 
 def map_(name, x=0, y=0):
     w, h, t, cells = _mapget(name)
@@ -1763,6 +1841,7 @@ def run(g):
             init()
         frame = 1000 // _fps
         n = 0
+        cur = None
         oom = 0
         hold = 0                   # how long the "back to the menu" buttons have been held (ms)
         while True:
@@ -1778,6 +1857,20 @@ def run(g):
                 _to_menu()
             try:
                 _poll()
+                if _scene != cur:
+                    # scene("name") was called: use that scene's functions from now on
+                    cur = _scene
+                    if cur is None:
+                        upd = g.get('_update') or g.get('update')
+                        drw = g.get('_draw') or g.get('draw')
+                    else:
+                        upd = g.get(cur + '_update')
+                        drw = g.get(cur + '_draw')
+                        if upd is None and drw is None:
+                            raise LuaError('scene "' + cur + '" needs a function ' + cur + '_update or ' + cur + '_draw')
+                        f = g.get(cur + '_init')
+                        if f:
+                            f()
                 if upd:
                     upd()
                 if drw:

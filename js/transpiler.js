@@ -23,7 +23,7 @@
   // Engine API visible to Lua code.
   const API = ['cls', 'pset', 'pget', 'line', 'rect', 'rectfill', 'circ', 'circfill', 'print', 'spr', 'sprsize', 'sprframes', 'btn', 'btnp', 'button', 'button_pressed',
     'camera', 'zoom', 'rnd', 'irnd', 'flr', 'ceil', 'abs', 'min', 'max', 'mid', 'sqrt', 'sin', 'cos', 'atan2', 'sgn', 'clamp',
-    'time', 'collide', 'dist', 'move_towards', 'near', 'lerp', 'touching', 'beep', 'tune', 'map', 'tile_at', 'set_tile', 'load_maps', 'log', 'tostring', 'tonumber', 'type', 'pairs', 'ipairs', 'setmetatable', 'getmetatable',
+    'time', 'collide', 'dist', 'move_towards', 'near', 'lerp', 'touching', 'beep', 'tune', 'map', 'tile_at', 'set_tile', 'load_maps', 'solid_at', 'move_and_collide', 'follow', 'scene', 'log', 'tostring', 'tonumber', 'type', 'pairs', 'ipairs', 'setmetatable', 'getmetatable',
     'unpack', 'error', 'assert', 'pcall', 'math', 'string', 'table', 'SCREEN_W', 'SCREEN_H', 'textw',
     'machine', 'pin_write', 'pin_read', 'analog_read', 'screen',
     'mouse_x', 'mouse_y', 'mouse_button', 'mouse_pressed', 'mouse_wheel', 'draw_mouse', 'neopixel', 'save_data', 'load_data',
@@ -72,7 +72,7 @@
   }
 
   const CMP = new Set(['==', '~=', '<', '>', '<=', '>=']);
-  const BOOL_API = new Set(['btn', 'btnp', 'button', 'button_pressed', 'mouse_button', 'mouse_pressed', 'collide', 'touching']); // engine calls that always return true/false
+  const BOOL_API = new Set(['btn', 'btnp', 'button', 'button_pressed', 'mouse_button', 'mouse_pressed', 'collide', 'touching', 'solid_at']); // engine calls that always return true/false
   function isBool(e) {
     if (e.k === 'True' || e.k === 'False') return true;
     if (e.k === 'Call' && e.fn.k === 'Name' && BOOL_API.has(e.fn.v) && e.args.length > 0) return true;
@@ -472,7 +472,7 @@
       if (this.module.temps.length) out.push('let ' + this.module.temps.join(', ') + ';');
       out.push(...body);
       const exp = ['_init', '_update', '_draw', 'init', 'update', 'draw'].map(n => n + ': typeof ' + n + " === 'undefined' ? undefined : " + n).join(', ');
-      out.push('return {' + exp + '};');
+      out.push('return {' + exp + ", $get: (n) => { try { return eval(n); } catch (e) { return undefined; } }};");
       return out;
     }
 
