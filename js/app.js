@@ -1,0 +1,1811 @@
+// PiLua - editor application
+(function () {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => [...document.querySelectorAll(s)];
+  const STORE_KEY = 'pilua.project.v2';
+
+  // ------------------------------------------------------------------ state
+  let P = null;               // project
+  let view = 'script';
+  let curSprite = 0, curScript = 0, curMap = 0;
+  let color = 11, tool = 'pen';
+  const undo = new Map();     // sprite -> [pixel snapshots]
+
+  function loadInitial() {
+    try { const s = localStorage.getItem(STORE_KEY); if (s) return normalize(JSON.parse(s)); } catch (e) { }
+    return PFSample.blankProject();
+  }
+  function normalize(p) {
+    const d = PFSample.blankProject();
+    p.palette = p.palette && p.palette.length === 16 ? p.palette : d.palette;
+    p.sprites = (p.sprites || []).map(prepSprite);
+    p.scripts = Array.isArray(p.scripts) ? p.scripts : d.scripts;
+    p.maps = Array.isArray(p.maps) ? p.maps : [];
+    const hadScale = p.game && p.game.scale;
+    p.game = Object.assign({}, d.game, p.game);
+    p.hardware = Object.assign({}, d.hardware, p.hardware);
+    p.hardware.buttons = Object.assign({}, d.hardware.buttons, p.hardware.buttons);
+    if (!hadScale) {
+      // older projects: switch big displays to 2x so the game fills the screen
+      const s = Math.min(p.hardware.width, p.hardware.height) >= 192 ? 2 : 1;
+      p.game.scale = s;
+      p.game.w = Math.min(p.game.w, Math.floor(p.hardware.width / s));
+      p.game.h = Math.min(p.game.h, Math.floor(p.hardware.height / s));
+    }
+    if (p.transparent === undefined) p.transparent = 0;
+    p.name = p.name || 'Untitled';
+    return p;
+  }
+  // A sprite is { name, w, h, fps, frames: [pixel array, ...] }. Older projects stored a single
+  // `pixels` array; that becomes frame 1. In the editor, s.pixels is a (non-saved) shortcut to the
+  // frame being edited (s._cur), so all the drawing tools work on the current frame.
+  function prepSprite(s) {
+    const d = Object.getOwnPropertyDescriptor(s, 'pixels');
+    if (d && d.get) return s;
+    if (!Array.isArray(s.frames) || !s.frames.length) s.frames = [Array.isArray(s.pixels) ? s.pixels : new Array(s.w * s.h).fill(0)];
+    delete s.pixels;
+    s.fps = Math.max(1, Math.min(60, Math.round(s.fps) || 8));
+    Object.defineProperty(s, '_cur', { value: 0, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(s, 'pixels', {
+      get() { return this.frames[Math.min(this._cur, this.frames.length - 1)]; },
+      set(v) { this.frames[Math.min(this._cur, this.frames.length - 1)] = v; },
+      enumerable: false, configurable: true,
+    });
+    return s;
+  }
+  let saveTimer = null;
+  let mpHook = null;          // multiplayer: told about every change, so it can send it on
+  function save() {
+    if (mpHook) mpHook();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => { try { localStorage.setItem(STORE_KEY, JSON.stringify(P)); } catch (e) { } }, 300);
+  }
+  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+
+  // ------------------------------------------------------------------ console
+  const con = $('#console');
+  function log(msg, cls) {
+    const span = document.createElement('span');
+    if (cls) span.className = cls;
+    span.textContent = msg + (msg.endsWith('\n') ? '' : '\n');
+    con.appendChild(span);
+    if (con.childNodes.length > 600) con.removeChild(con.firstChild);
+    con.scrollTop = con.scrollHeight;
+  }
+  $('#clearConsole').onclick = () => { con.textContent = ''; };
+
+  // ------------------------------------------------------------------ views & sidebar
+  function show(v) {
+    view = v;
+    $$('.view').forEach(e => e.classList.remove('show'));
+    $('#view-' + v).classList.add('show');
+    $$('.navitem').forEach(e => e.classList.toggle('active', e.dataset.view === v));
+    const t = currentTab();
+    if (t && !tabs.some(x => x.kind === t.kind && x.obj === t.obj)) tabs.push(t);
+    if (t && t.obj) selected = t;
+    renderLists(); renderTabs();
+    if (v === 'script') { setTimeout(() => editor.refresh(), 0); }
+    if (v === 'sprite') renderSpriteEditor();
+    if (v === 'map') renderMapEditor();
+    if (v === 'hardware') renderHardware();
+    if (v === 'python') renderPython();
+  }
+  $$('.navitem').forEach(li => li.onclick = () => { selected = null; show(li.dataset.view); });
+
+  // ------------------------------------------------------------------ editor tabs (one per open resource)
+  let tabs = [];
+  let selected = null; // resource highlighted in the tree: {kind, obj}
+  function currentTab() {
+    if (view === 'sprite') return P.sprites[curSprite] ? { kind: 'sprite', obj: P.sprites[curSprite] } : null;
+    if (view === 'script') return P.scripts[curScript] ? { kind: 'script', obj: P.scripts[curScript] } : null;
+    if (view === 'map') return P.maps[curMap] ? { kind: 'map', obj: P.maps[curMap] } : null;
+    if (view === 'empty') return null;
+    return { kind: view, obj: null };
+  }
+  const TAB_NAMES = { hardware: 'Hardware', python: 'Python output', help: 'API docs' };
+  const TAB_ICONS = { map: 'map', script: 'script', hardware: 'chip', python: 'py', help: 'book' };
+  function renderTabs() {
+    tabs = tabs.filter(t => !t.obj || P.sprites.includes(t.obj) || P.scripts.includes(t.obj) || P.maps.includes(t.obj));
+    const strip = $('#tabstrip'); strip.textContent = '';
+    const cur = currentTab();
+    tabs.forEach(t => {
+      const d = document.createElement('div');
+      d.className = 'tab' + (cur && cur.kind === t.kind && cur.obj === t.obj ? ' on' : '');
+      d.appendChild(t.kind === 'sprite' ? thumb(t.obj) : PFIcon(TAB_ICONS[t.kind]));
+      const lbl = document.createElement('span');
+      lbl.textContent = t.kind === 'sprite' || t.kind === 'map' ? t.obj.name : t.kind === 'script' ? t.obj.name + '.lua' : TAB_NAMES[t.kind];
+      d.appendChild(lbl);
+      const x = document.createElement('b'); x.className = 'tabx'; x.textContent = '×'; x.title = 'Close';
+      x.onclick = (e) => { e.stopPropagation(); closeTab(t); };
+      d.appendChild(x);
+      d.onclick = () => activateTab(t);
+      d.onauxclick = (e) => { if (e.button === 1) closeTab(t); };
+      strip.appendChild(d);
+    });
+  }
+  function activateTab(t) {
+    if (t.kind === 'sprite') { curSprite = P.sprites.indexOf(t.obj); show('sprite'); }
+    else if (t.kind === 'script') openScript(P.scripts.indexOf(t.obj));
+    else if (t.kind === 'map') { curMap = P.maps.indexOf(t.obj); show('map'); }
+    else show(t.kind);
+  }
+  function closeTab(t) {
+    const i = tabs.indexOf(t); if (i < 0) return;
+    const cur = currentTab();
+    const wasActive = cur && cur.kind === t.kind && cur.obj === t.obj;
+    tabs.splice(i, 1);
+    if (wasActive) { const n = tabs[Math.min(i, tabs.length - 1)]; if (n) activateTab(n); else show('empty'); }
+    else renderTabs();
+  }
+
+  // ------------------------------------------------------------------ create / rename / duplicate / delete
+  const cleanName = (s, fallback) => (s || '').trim().replace(/[^A-Za-z0-9_\-]/g, '_') || fallback;
+  function uniqueName(list, base) { let n = base, i = 1; while (list.some(r => r.name === n)) n = base + '_' + (i++); return n; }
+  function createSprite() { addSprite(); selected = { kind: 'sprite', obj: P.sprites[curSprite] }; show('sprite'); }
+  function createScript() {
+    P.scripts.push({ name: uniqueName(P.scripts, P.scripts.length ? 'script' : 'main'), code: P.scripts.length ? '-- new script\n' : PFSample.STARTER_SCRIPT });
+    save(); selected = { kind: 'script', obj: P.scripts[P.scripts.length - 1] }; openScript(P.scripts.length - 1);
+  }
+  // add an example as a new script (it's last in the list, so its _draw/_update win) and run it
+  function addExample(ex) {
+    P.scripts.push({ name: uniqueName(P.scripts, 'example_' + ex.name), code: ex.code });
+    save(); openScript(P.scripts.length - 1);
+    runGame();
+    toast('Added ' + ex.title + '. Delete the script when you\'re done trying it.');
+  }
+  function renameRes(kind, obj) {
+    const list = kind === 'sprite' ? P.sprites : P.scripts;
+    const n = prompt('New name for ' + kind + ' "' + obj.name + '":', obj.name);
+    if (n === null) return;
+    const clean = cleanName(n, obj.name);
+    if (clean !== obj.name && list.some(r => r.name === clean)) return toast('There is already a ' + kind + ' called ' + clean);
+    if (kind === 'sprite') renameInMaps(obj.name, clean);
+    obj.name = clean; save();
+    if (view === 'sprite') renderSpriteEditor();
+    if (view === 'script' && P.scripts[curScript] === obj) $('#scriptName').value = clean;
+    renderLists(); renderTabs();
+    if (kind === 'sprite') toast('Renamed. Remember to update spr("...") calls in your code.');
+  }
+  function duplicateRes(kind, obj) {
+    if (kind === 'sprite') {
+      const i = P.sprites.indexOf(obj);
+      P.sprites.splice(i + 1, 0, prepSprite({ name: uniqueName(P.sprites, obj.name + '_copy'), w: obj.w, h: obj.h, fps: obj.fps, frames: obj.frames.map(f => f.slice()) }));
+      curSprite = i + 1; save(); show('sprite');
+    } else {
+      const i = P.scripts.indexOf(obj);
+      P.scripts.splice(i + 1, 0, { name: uniqueName(P.scripts, obj.name + '_copy'), code: obj.code });
+      save(); openScript(i + 1);
+    }
+  }
+  function deleteRes(kind, obj) {
+    const list = kind === 'sprite' ? P.sprites : P.scripts;
+    const i = list.indexOf(obj); if (i < 0) return;
+    const extra = kind === 'sprite' ? '\nSprites after it move down one number.' : '';
+    if (!confirm('Delete ' + kind + ' "' + obj.name + '"? This can\'t be undone.' + extra)) return;
+    const cur = currentTab();
+    const wasActive = cur && cur.obj === obj;
+    const tab = tabs.find(t => t.obj === obj);
+    let tabIdx = tab ? tabs.indexOf(tab) : -1;
+    if (tab) tabs.splice(tabIdx, 1);
+    list.splice(i, 1);
+    if (selected && selected.obj === obj) selected = null;
+    if (kind === 'sprite') { undo.delete(obj); if (curSprite >= P.sprites.length) curSprite = Math.max(0, P.sprites.length - 1); }
+    else { docs.delete(obj); if (curScript >= P.scripts.length) curScript = Math.max(0, P.scripts.length - 1); }
+    save();
+    if (wasActive) {
+      const n = tabs[Math.min(Math.max(tabIdx, 0), tabs.length - 1)];
+      if (n) activateTab(n); else show('empty');
+    } else { renderLists(); renderTabs(); }
+    toast('Deleted ' + obj.name);
+  }
+
+  // ------------------------------------------------------------------ context menu + menu bar
+  const ctx = $('#ctxmenu');
+  function openMenu(x, y, items) {
+    ctx.textContent = '';
+    for (const it of items) {
+      if (it === '-') { ctx.appendChild(document.createElement('hr')); continue; }
+      const d = document.createElement('div');
+      d.className = 'mi' + (it.disabled ? ' off' : '') + (it.danger ? ' danger' : '');
+      d.innerHTML = '<span></span><kbd></kbd>';
+      d.firstChild.textContent = it.label; d.lastChild.textContent = it.key || '';
+      if (!it.disabled) d.onclick = () => { hideMenu(); it.fn(); };
+      ctx.appendChild(d);
+    }
+    ctx.style.display = 'block';
+    const r = ctx.getBoundingClientRect();
+    ctx.style.left = Math.min(x, innerWidth - r.width - 4) + 'px';
+    ctx.style.top = Math.min(y, innerHeight - r.height - 4) + 'px';
+  }
+  function hideMenu() { ctx.style.display = 'none'; $$('.mtitle').forEach(m => m.classList.remove('open')); }
+  document.addEventListener('mousedown', (e) => { if (!ctx.contains(e.target) && !e.target.classList.contains('mtitle')) hideMenu(); });
+  window.addEventListener('blur', hideMenu);
+  function resMenu(kind, obj) {
+    return [
+      { label: 'Open', fn: () => kind === 'sprite' ? (curSprite = P.sprites.indexOf(obj), show('sprite')) : openScript(P.scripts.indexOf(obj)) },
+      { label: 'Rename...', key: 'F2', fn: () => renameRes(kind, obj) },
+      { label: 'Duplicate', fn: () => duplicateRes(kind, obj) },
+      '-',
+      { label: 'Delete', key: 'Del', danger: true, fn: () => deleteRes(kind, obj) },
+    ];
+  }
+  const MENUS = {
+    file: () => [
+      { label: 'New project', fn: () => $('#btnNew').click() },
+      { label: 'Open project...', fn: () => $('#btnOpen').click() },
+      { label: 'Save project', key: 'Ctrl+S', fn: () => saveFile() },
+      '-',
+      { label: 'Game settings (hardware)...', fn: () => show('hardware') },
+      { label: 'View Python output', fn: () => show('python') },
+      '-',
+      { label: 'Export ZIP', fn: () => $('#btnZip').click() },
+    ],
+    edit: () => {
+      const s = selected || currentTab();
+      const res = s && (s.kind === 'sprite' || s.kind === 'script') ? s : null;
+      return [
+        { label: 'Undo (sprite)', key: 'Ctrl+Z', disabled: view !== 'sprite', fn: doUndo },
+        '-',
+        { label: 'Rename...', key: 'F2', disabled: !res, fn: () => renameRes(res.kind, res.obj) },
+        { label: 'Duplicate', disabled: !res, fn: () => duplicateRes(res.kind, res.obj) },
+        { label: 'Delete' + (res ? ' "' + res.obj.name + '"' : ''), key: 'Del', danger: true, disabled: !res, fn: () => deleteRes(res.kind, res.obj) },
+      ];
+    },
+    resources: () => [
+      { label: 'Create sprite', fn: createSprite },
+      { label: 'Create script', fn: createScript },
+      '-',
+      { label: 'Game settings (hardware)...', fn: () => show('hardware') },
+    ],
+    run: () => [
+      { label: 'Run game', key: 'F5', fn: () => runGame() },
+      { label: 'Stop game', fn: () => stopGame() },
+      '-',
+      { label: 'Upload to Pico', fn: () => $('#btnUpload').click() },
+      { label: 'Show Python output', fn: () => show('python') },
+    ],
+    help: () => [
+      { label: 'API docs', key: 'F1', fn: () => show('help') },
+      '-',
+      ...PFExamples.map(ex => ({ label: 'Example: ' + ex.title, fn: () => addExample(ex) })),
+      '-',
+      { label: 'About PiLua', fn: () => alert('PiLua v0.1\nMake games in Lua, play them on a Raspberry Pi Pico.') },
+    ],
+  };
+  $$('.mtitle').forEach(m => {
+    const openIt = () => { hideMenu(); m.classList.add('open'); const r = m.getBoundingClientRect(); openMenu(r.left, r.bottom, MENUS[m.dataset.menu]()); };
+    m.onmousedown = (e) => { e.preventDefault(); if (m.classList.contains('open')) hideMenu(); else openIt(); };
+    m.onmouseenter = () => { if ($('.mtitle.open') && !m.classList.contains('open')) openIt(); };
+  });
+
+  // tree folders: click to collapse, right-click to create
+  $$('.folder').forEach(f => {
+    f.onclick = (e) => { if (e.target.tagName === 'BUTTON') return; f.classList.toggle('closed'); };
+    f.oncontextmenu = (e) => {
+      e.preventDefault();
+      const k = f.dataset.folder;
+      if (k === 'sprites') openMenu(e.clientX, e.clientY, [{ label: 'Create sprite', fn: createSprite }]);
+      else if (k === 'scripts') openMenu(e.clientX, e.clientY, [{ label: 'Create script', fn: createScript }]);
+    };
+  });
+  window.addEventListener('keydown', (e) => {
+    if (isTypingAnywhere() || running) return;
+    const s = selected || currentTab();
+    if (!s || (s.kind !== 'sprite' && s.kind !== 'script')) return;
+    if (e.key === 'Delete') { e.preventDefault(); deleteRes(s.kind, s.obj); }
+    if (e.key === 'F2') { e.preventDefault(); renameRes(s.kind, s.obj); }
+  });
+  window.addEventListener('keydown', (e) => { if (e.key === 'F1') { e.preventDefault(); show('help'); } });
+  const isTypingAnywhere = () => { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.closest && a.closest('.CodeMirror'))); };
+
+  function thumb(s, size = 16, px = s.frames[0]) {
+    const c = document.createElement('canvas'); c.width = s.w; c.height = s.h;
+    const ctx = c.getContext('2d'); const img = ctx.createImageData(s.w, s.h);
+    px.forEach((v, i) => {
+      if (v === P.transparent) return;
+      const h = P.palette[v];
+      img.data[i * 4] = parseInt(h.slice(1, 3), 16); img.data[i * 4 + 1] = parseInt(h.slice(3, 5), 16); img.data[i * 4 + 2] = parseInt(h.slice(5, 7), 16); img.data[i * 4 + 3] = 255;
+    });
+    ctx.putImageData(img, 0, 0);
+    c.style.width = c.style.height = size + 'px';
+    return c;
+  }
+
+  function renderLists() {
+    const sl = $('#spriteList'); sl.textContent = '';
+    P.sprites.forEach((s, i) => {
+      const li = document.createElement('li');
+      li.appendChild(thumb(s));
+      li.appendChild(document.createTextNode(s.name));
+      li.title = i + ': ' + s.name + ' (' + s.w + '×' + s.h + (s.frames.length > 1 ? ', ' + s.frames.length + ' frames' : '') + ')';
+      if (view === 'sprite' && i === curSprite) li.classList.add('active');
+      if (selected && selected.obj === s) li.classList.add('sel');
+      li.onclick = () => { selected = { kind: 'sprite', obj: s }; curSprite = i; show('sprite'); };
+      li.oncontextmenu = (e) => { e.preventDefault(); selected = { kind: 'sprite', obj: s }; renderLists(); openMenu(e.clientX, e.clientY, resMenu('sprite', s)); };
+      sl.appendChild(li);
+    });
+    if (!P.sprites.length) sl.innerHTML = '<li class="emptyli">no sprites yet</li>';
+    const cl = $('#scriptList'); cl.textContent = '';
+    P.scripts.forEach((s, i) => {
+      const li = document.createElement('li');
+      li.appendChild(PFIcon('script')); li.appendChild(document.createTextNode(s.name + '.lua'));
+      if (view === 'script' && i === curScript) li.classList.add('active');
+      if (selected && selected.obj === s) li.classList.add('sel');
+      li.onclick = () => { selected = { kind: 'script', obj: s }; openScript(i); };
+      li.oncontextmenu = (e) => { e.preventDefault(); selected = { kind: 'script', obj: s }; renderLists(); openMenu(e.clientX, e.clientY, resMenu('script', s)); };
+      cl.appendChild(li);
+    });
+    if (!P.scripts.length) cl.innerHTML = '<li class="emptyli">no scripts yet</li>';
+    const ml = $('#mapList'); ml.textContent = '';
+    P.maps.forEach((m, i) => {
+      const li = document.createElement('li');
+      li.appendChild(PFIcon('map')); li.appendChild(document.createTextNode(m.name));
+      li.title = m.name + ' (' + m.w + '×' + m.h + ' tiles of ' + (m.tile || 8) + ' px)';
+      if (view === 'map' && i === curMap) li.classList.add('active');
+      if (selected && selected.obj === m) li.classList.add('sel');
+      li.onclick = () => { selected = { kind: 'map', obj: m }; curMap = i; show('map'); };
+      ml.appendChild(li);
+    });
+    if (!P.maps.length) ml.innerHTML = '<li class="emptyli">no maps yet</li>';
+  }
+
+  // ------------------------------------------------------------------ code editor
+  const docs = new Map();
+  let editor;
+  const hasCM = typeof CodeMirror !== 'undefined';
+  function makeEditor(host, mode, readOnly) {
+    if (hasCM) {
+      return CodeMirror(host, { mode, theme: 'default', lineNumbers: true, indentUnit: 2, tabSize: 2, readOnly, matchBrackets: true, extraKeys: { Tab: (cm) => cm.replaceSelection('  ') } });
+    }
+    // fallback: plain textarea with a CodeMirror-like surface
+    const ta = document.createElement('textarea'); ta.spellcheck = false; ta.readOnly = !!readOnly; host.appendChild(ta);
+    const handlers = [];
+    ta.addEventListener('input', () => handlers.forEach(h => h()));
+    return {
+      getValue: () => ta.value, setValue: (v) => { ta.value = v; }, refresh() { }, on(ev, h) { if (ev === 'change') handlers.push(h); },
+      swapDoc(d) { ta.value = d.v; }, focus() { ta.focus(); },
+      setCursor(l) { const lines = ta.value.split('\n'); let pos = 0; for (let i = 0; i < l && i < lines.length; i++) pos += lines[i].length + 1; ta.focus(); ta.setSelectionRange(pos, pos); },
+      addLineClass() { }, removeLineClass() { },
+    };
+  }
+  editor = makeEditor($('#codeHost'), 'lua', false);
+  if (hasCM) {
+    // typing " ( [ { adds the closing one too (needs the closebrackets addon from the internet)
+    editor.setOption('autoCloseBrackets', true);
+    // finish blocks while typing:  if x  ->  if x then end,  for/while x  ->  ... do end,  function f(  ->  function f() end
+    editor.on('changes', (cm, changes) => {
+      if (!changes.some(c => c.origin === '+input')) return;   // typing only (not pasting or undo)
+      if (cm.somethingSelected()) return;
+      const cur = cm.getCursor();
+      const line = cm.getLine(cur.line);
+      if (cm.getTokenAt(cur).type === 'comment' || /^\s*--/.test(line)) return;
+      let add = null, m;
+      if ((m = /^\s*(if|elseif)\s+\S/.exec(line)) && !/\bthen\b/.test(line)) add = m[1] === 'if' ? ' then end' : ' then';
+      else if (/^\s*(while|for)\s+\S/.test(line) && !/\bdo\b/.test(line)) add = ' do end';
+      else if (/^\s*(local\s+)?function\s+[\w.:]+\s*\(/.test(line) && !/\bend\b/.test(line)) add = ' end';
+      if (!add) return;
+      cm.replaceRange(add, { line: cur.line, ch: line.length }, null, '+blockend');
+      cm.setCursor(cur);
+    });
+    // Enter on a one-line block (if x then end) opens it up, with the cursor inside:
+    //   if x then
+    //     |
+    //   end
+    editor.addKeyMap({
+      Enter: (cm) => {
+        if (cm.somethingSelected()) return CodeMirror.Pass;
+        const cur = cm.getCursor();
+        const line = cm.getLine(cur.line);
+        const m = /^(\s*)((?:local\s+)?function\b.*\)|(?:if|elseif|while|for)\b.*\b(?:then|do))( end)\s*$/.exec(line);
+        if (!m || cur.ch > line.length - m[3].length - (line.length - line.trimEnd().length)) return CodeMirror.Pass;
+        const ind = m[1];
+        const head = line.slice(0, line.length - (line.length - line.trimEnd().length) - m[3].length);
+        cm.replaceRange(head + '\n' + ind + '  \n' + ind + 'end', { line: cur.line, ch: 0 }, { line: cur.line, ch: line.length });
+        cm.setCursor({ line: cur.line + 1, ch: ind.length + 2 });
+      },
+    });
+  }
+  // suggestions while typing (needs the CodeMirror hint addon from the internet)
+  if (hasCM && window.PFHints && editor.showHint) PFHints.attach(editor, () => P.sprites.flatMap(s => s.frames.length > 1 ? [s.name, ...s.frames.map((_, k) => s.name + '.' + (k + 1))] : [s.name]), () => P.scripts.map(s => s.code).join('\n'));
+  const pyEditor = makeEditor($('#pyHost'), 'python', true);
+  let errLine = null;
+  function clearErrLine() { if (errLine && hasCM) { try { editor.removeLineClass(errLine, 'background', 'cm-error-line'); } catch (e) { } } errLine = null; }
+  function docFor(s) {
+    if (!docs.has(s)) docs.set(s, hasCM ? CodeMirror.Doc(s.code, 'lua') : { v: s.code });
+    return docs.get(s);
+  }
+  function openScript(i, line) {
+    const s = P.scripts[i];
+    if (!s) { show('empty'); return; }
+    curScript = i;
+    clearErrLine();
+    editor.swapDoc(docFor(s));
+    $('#scriptName').value = s.name;
+    show('script');
+    if (line) {
+      setTimeout(() => {
+        editor.setCursor({ line: line - 1, ch: 0 });
+        if (hasCM) { errLine = editor.addLineClass(line - 1, 'background', 'cm-error-line'); editor.scrollIntoView({ line: line - 1, ch: 0 }, 80); }
+        editor.focus();
+      }, 10);
+    }
+  }
+  editor.on('change', () => {
+    const s = P.scripts[curScript]; if (!s) return;
+    s.code = editor.getValue(); save();
+  });
+  $('#scriptName').oninput = (e) => {
+    const s = P.scripts[curScript]; s.name = e.target.value.replace(/[^A-Za-z0-9_\-]/g, '') || 'script'; renderLists(); save(); renderTabs();
+  };
+  $('#addScript').onclick = () => createScript();
+  $('#scriptDel').onclick = () => deleteRes('script', P.scripts[curScript]);
+  const moveScript = (d) => {
+    const j = curScript + d; if (j < 0 || j >= P.scripts.length) return;
+    [P.scripts[curScript], P.scripts[j]] = [P.scripts[j], P.scripts[curScript]]; curScript = j; save(); renderLists();
+  };
+  $('#scriptUp').onclick = () => moveScript(-1);
+  $('#scriptDown').onclick = () => moveScript(1);
+
+  // ------------------------------------------------------------------ sprite editor
+  const sc = $('#sprCanvas'), sctx = sc.getContext('2d');
+  function renderPalette() {
+    const pal = $('#palette'); pal.textContent = '';
+    P.palette.forEach((h, i) => {
+      const d = document.createElement('div');
+      d.className = 'swatch' + (i === color ? ' sel' : '') + (i === P.transparent ? ' tr' : '');
+      d.style.background = h; d.title = 'Colour ' + i + ' ' + h + (i === P.transparent ? ' (transparent in sprites)' : '');
+      d.innerHTML = '<span>' + i + '</span>';
+      d.onclick = () => { color = i; if (tool === 'erase' || tool === 'pick') setTool('pen'); renderPalette(); };
+      d.ondblclick = () => {
+        const inp = document.createElement('input'); inp.type = 'color'; inp.value = h;
+        inp.oninput = () => { P.palette[i] = inp.value; save(); renderPalette(); drawSprite(); renderLists(); };
+        inp.click();
+      };
+      pal.appendChild(d);
+    });
+    const tsel = $('#transparentIdx');
+    if (tsel.options.length !== 16) { tsel.textContent = ''; for (let i = 0; i < 16; i++) tsel.add(new Option(String(i), i)); }
+    tsel.value = P.transparent;
+  }
+  $('#transparentIdx').onchange = (e) => { P.transparent = +e.target.value; save(); renderPalette(); drawSprite(); renderLists(); };
+
+  function setTool(t) {
+    if (tool === 'select' && t !== 'select' && sel) commitSel(false); // drop the selection when switching tools
+    tool = t; $$('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+    sc.style.cursor = 'crosshair';
+  }
+  $$('#tools button').forEach(b => b.onclick = () => setTool(b.dataset.tool));
+
+  function drawSprite() {
+    const s = P.sprites[curSprite]; if (!s) return;
+    const cell = 512 / Math.max(s.w, s.h);
+    sctx.clearRect(0, 0, 512, 512);
+    // onion skin: the previous frame, faint, underneath
+    if (onion && s.frames.length > 1) {
+      const prev = s.frames[(s._cur - 1 + s.frames.length) % s.frames.length];
+      sctx.globalAlpha = 0.28;
+      for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+        const v = prev[y * s.w + x];
+        if (v === P.transparent) continue;
+        sctx.fillStyle = P.palette[v]; sctx.fillRect(x * cell, y * cell, cell, cell);
+      }
+      sctx.globalAlpha = 1;
+    }
+    for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+      const v = s.pixels[y * s.w + x];
+      if (v === P.transparent) continue;
+      sctx.fillStyle = P.palette[v]; sctx.fillRect(x * cell, y * cell, cell, cell);
+    }
+    // non-square sprites: shade the part of the canvas that isn't sprite
+    const SW = s.w * cell, SH = s.h * cell;
+    sctx.fillStyle = '#121316';
+    if (SW < 512) sctx.fillRect(SW, 0, 512 - SW, 512);
+    if (SH < 512) sctx.fillRect(0, SH, SW, 512 - SH);
+    sctx.strokeStyle = 'rgba(255,255,255,0.06)'; sctx.lineWidth = 1;
+    for (let i = 0; i <= s.w; i++) { sctx.beginPath(); sctx.moveTo(i * cell + .5, 0); sctx.lineTo(i * cell + .5, SH); sctx.stroke(); }
+    for (let i = 0; i <= s.h; i++) { sctx.beginPath(); sctx.moveTo(0, i * cell + .5); sctx.lineTo(SW, i * cell + .5); sctx.stroke(); }
+    sctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    for (let i = 8; i < s.w; i += 8) { sctx.beginPath(); sctx.moveTo(i * cell + .5, 0); sctx.lineTo(i * cell + .5, SH); sctx.stroke(); }
+    for (let i = 8; i < s.h; i += 8) { sctx.beginPath(); sctx.moveTo(0, i * cell + .5); sctx.lineTo(SW, i * cell + .5); sctx.stroke(); }
+    if (SW < 512 || SH < 512) { sctx.strokeStyle = 'rgba(255,255,255,0.35)'; sctx.strokeRect(.5, .5, SW - 1, SH - 1); }
+    if (!playing) drawPreview(s, s.pixels);
+    renderFrames(s);
+    $('#sprUsage').textContent = s.frames.length > 1
+      ? 'spr("' + s.name + '", x, y) plays the animation; spr("' + s.name + '.' + (s._cur + 1) + '", x, y) draws just this frame'
+      : 'spr("' + s.name + '", x, y)  or  spr(' + curSprite + ', x, y)';
+    // selection: lifted pixels on top, then a dashed box
+    if (sel && sel.s === s) {
+      if (sel.float) sel.float.forEach((v, k) => {
+        if (v === P.transparent) return;
+        sctx.fillStyle = P.palette[v]; sctx.fillRect((sel.x + k % sel.w) * cell, (sel.y + Math.floor(k / sel.w)) * cell, cell, cell);
+      });
+      const bx = sel.x * cell + 1, by = sel.y * cell + 1, bw = sel.w * cell - 2, bh = sel.h * cell - 2;
+      sctx.lineWidth = 2; sctx.setLineDash([6, 4]);
+      sctx.strokeStyle = '#000'; sctx.lineDashOffset = 0; sctx.strokeRect(bx, by, bw, bh);
+      sctx.strokeStyle = '#fff'; sctx.lineDashOffset = 5; sctx.strokeRect(bx, by, bw, bh);
+      sctx.setLineDash([]); sctx.lineDashOffset = 0;
+      // little squares to drag for resizing
+      if (tool === 'select') for (const h of HANDLES) {
+        const [hx, hy] = handlePos(h, cell);
+        const r = 4.5 * scrK();   // ~9 screen pixels whatever the zoom
+        sctx.fillStyle = '#fff'; sctx.fillRect(hx - r, hy - r, r * 2, r * 2);
+        sctx.strokeStyle = '#3b74d9'; sctx.lineWidth = 1.5 * scrK(); sctx.strokeRect(hx - r, hy - r, r * 2, r * 2);
+      }
+    }
+  }
+  function renderSpriteEditor() {
+    if (!P.sprites.length) return;
+    curSprite = Math.min(curSprite, P.sprites.length - 1);
+    const s = P.sprites[curSprite];
+    if (sel && sel.s !== s) { const keep = sel; sel = keep; commitSel(false); } // switching sprite drops the selection onto its own sprite
+    $('#sprName').value = s.name; $('#sprW').value = s.w; $('#sprH').value = s.h;
+    $('#frFps').value = s.fps; $('#frOnion').checked = onion;
+    renderPalette(); drawSprite();
+  }
+  function drawPreview(s, px) {
+    for (const [c, k] of [[$('#sprPrev1'), 1], [$('#sprPrev4'), 4]]) {
+      c.width = s.w; c.height = s.h; c.style.width = s.w * k + 'px'; c.style.height = s.h * k + 'px';
+      c.getContext('2d').drawImage(thumb(s, 16, px), 0, 0);
+    }
+  }
+
+  // ------------------------------------------------------------------ animation frames
+  let onion = false, playing = false, playTimer = null, playFrame = 0;
+  function renderFrames(s) {
+    const strip = $('#frameStrip'); strip.textContent = '';
+    s.frames.forEach((px, k) => {
+      const b = document.createElement('div');
+      b.className = 'frame' + (k === s._cur ? ' on' : '');
+      b.title = 'Frame ' + (k + 1) + (k === s._cur ? ' (editing)' : '');
+      const c = thumb(s, 32, px);
+      const side = 32 / Math.max(s.w, s.h);
+      c.style.width = s.w * side + 'px'; c.style.height = s.h * side + 'px';
+      b.appendChild(c);
+      const n = document.createElement('span'); n.textContent = k + 1; b.appendChild(n);
+      b.onclick = () => gotoFrame(k);
+      strip.appendChild(b);
+    });
+    $('#frameInfo').textContent = 'frame ' + (s._cur + 1) + ' of ' + s.frames.length;
+    $('#frDel').disabled = s.frames.length < 2;
+    $('#frLeft').disabled = s._cur === 0;
+    $('#frRight').disabled = s._cur === s.frames.length - 1;
+  }
+  function gotoFrame(k) {
+    const s = P.sprites[curSprite]; if (!s) return;
+    k = (k + s.frames.length) % s.frames.length;
+    if (k === s._cur) return;
+    commitSel(true);   // drop any moved pixels onto the frame they came from (keeps the box)
+    s._cur = k; drawSprite();
+  }
+  function frameOp(fn) {
+    const s = P.sprites[curSprite]; if (!s) return;
+    commitSel(false); pushUndo(s); fn(s);
+    save(); drawSprite(); renderLists(); renderTabs();
+  }
+  const MAX_FRAMES = 32;
+  $('#frAdd').onclick = () => {
+    if (P.sprites[curSprite] && P.sprites[curSprite].frames.length >= MAX_FRAMES) return toast('At most ' + MAX_FRAMES + ' frames per sprite');
+    frameOp(s => { s.frames.splice(s._cur + 1, 0, new Array(s.w * s.h).fill(P.transparent)); s._cur++; });
+  };
+  $('#frCopy').onclick = () => {
+    if (P.sprites[curSprite] && P.sprites[curSprite].frames.length >= MAX_FRAMES) return toast('At most ' + MAX_FRAMES + ' frames per sprite');
+    frameOp(s => { s.frames.splice(s._cur + 1, 0, s.pixels.slice()); s._cur++; });
+  };
+  $('#frDel').onclick = () => frameOp(s => { if (s.frames.length < 2) return; s.frames.splice(s._cur, 1); s._cur = Math.min(s._cur, s.frames.length - 1); });
+  const moveFrame = (d) => frameOp(s => {
+    const j = s._cur + d; if (j < 0 || j >= s.frames.length) return;
+    [s.frames[s._cur], s.frames[j]] = [s.frames[j], s.frames[s._cur]]; s._cur = j;
+  });
+  $('#frLeft').onclick = () => moveFrame(-1);
+  $('#frRight').onclick = () => moveFrame(1);
+  $('#frFps').onchange = (e) => {
+    const s = P.sprites[curSprite]; if (!s) return;
+    s.fps = Math.max(1, Math.min(60, Math.round(+e.target.value) || s.fps)); e.target.value = s.fps;
+    save(); if (playing) startPlay();
+  };
+  $('#frOnion').onchange = (e) => { onion = e.target.checked; drawSprite(); };
+  function startPlay() {
+    clearInterval(playTimer);
+    const s = P.sprites[curSprite]; if (!s) return;
+    playFrame = 0;
+    playTimer = setInterval(() => {
+      const s = P.sprites[curSprite];
+      if (!s || view !== 'sprite') return;
+      playFrame = (playFrame + 1) % s.frames.length;
+      drawPreview(s, s.frames[playFrame]);
+    }, 1000 / s.fps);
+  }
+  $('#frPlay').onclick = () => {
+    playing = !playing;
+    $('#frPlay').textContent = playing ? '■ Stop' : '▶ Play';
+    $('#frPlay').classList.toggle('on', playing);
+    if (playing) startPlay(); else { clearInterval(playTimer); drawSprite(); }
+  };
+  // , and . step through frames
+  document.addEventListener('keydown', (e) => {
+    if (view !== 'sprite' || isTypingAnywhere() || e.ctrlKey || e.metaKey || e.altKey) return;
+    const s = P.sprites[curSprite]; if (!s) return;
+    if (e.key === ',' || e.key === '.') { e.preventDefault(); gotoFrame(s._cur + (e.key === ',' ? -1 : 1)); }
+  });
+
+  function pushUndo(s) { if (!undo.has(s)) undo.set(s, []); const u = undo.get(s); u.push({ w: s.w, h: s.h, frames: s.frames.map(f => f.slice()), _cur: s._cur }); if (u.length > 60) u.shift(); }
+  function doUndo() {
+    const s = P.sprites[curSprite]; const u = undo.get(s); if (!u || !u.length) return;
+    sel = null; selDrag = null;
+    Object.assign(s, u.pop()); save(); renderSpriteEditor(); renderLists();
+  }
+  function cellAt(ev) {
+    const s = P.sprites[curSprite]; const r = sc.getBoundingClientRect();
+    const cell = r.width / Math.max(s.w, s.h);
+    const x = Math.floor((ev.clientX - r.left) / cell), y = Math.floor((ev.clientY - r.top) / cell);
+    return (x >= 0 && y >= 0 && x < s.w && y < s.h) ? [x, y] : null;
+  }
+  function flood(s, x, y, c) {
+    const t = s.pixels[y * s.w + x]; if (t === c) return;
+    const st = [[x, y]];
+    while (st.length) {
+      const [a, b] = st.pop();
+      if (a < 0 || b < 0 || a >= s.w || b >= s.h || s.pixels[b * s.w + a] !== t) continue;
+      s.pixels[b * s.w + a] = c; st.push([a + 1, b], [a - 1, b], [a, b + 1], [a, b - 1]);
+    }
+  }
+  // ------------------------------------------------------------------ select tool
+  // sel = { s: sprite, x, y, w, h, float: pixel array or null }. A "floating" selection is lifted
+  // pixels being moved around; they land on the sprite when you click elsewhere, change tool, or press Enter.
+  let sel = null, selDrag = null, clip = null;
+  const cellRaw = (ev) => {
+    const s = P.sprites[curSprite]; const r = sc.getBoundingClientRect();
+    const cell = r.width / Math.max(s.w, s.h);
+    return [Math.floor((ev.clientX - r.left) / cell), Math.floor((ev.clientY - r.top) / cell)];
+  };
+  const inSel = (x, y) => sel && x >= sel.x && y >= sel.y && x < sel.x + sel.w && y < sel.y + sel.h;
+  function selPixels() { // what's inside the selection right now
+    if (sel.float) return sel.float.slice();
+    const s = sel.s, out = [];
+    for (let j = 0; j < sel.h; j++) for (let i = 0; i < sel.w; i++) out.push(s.pixels[(sel.y + j) * s.w + sel.x + i]);
+    return out;
+  }
+  function clearRect() { const s = sel.s; for (let j = 0; j < sel.h; j++) for (let i = 0; i < sel.w; i++) s.pixels[(sel.y + j) * s.w + sel.x + i] = P.transparent; }
+  function lift() { if (!sel || sel.float) return; pushUndo(sel.s); sel.float = selPixels(); sel.src = null; clearRect(); }
+  // ---- resize handles on the selection box (corners + edges)
+  const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+  const CURSOR = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
+  function handlePos(h, cell) {
+    const x0 = sel.x * cell, y0 = sel.y * cell, x1 = (sel.x + sel.w) * cell, y1 = (sel.y + sel.h) * cell;
+    return [h.includes('w') ? x0 : h.includes('e') ? x1 : (x0 + x1) / 2, h.includes('n') ? y0 : h.includes('s') ? y1 : (y0 + y1) / 2];
+  }
+  const scrK = () => 512 / (sc.getBoundingClientRect().width || 512); // canvas pixels per screen pixel
+  function canvasXY(ev) { const r = sc.getBoundingClientRect(); return [(ev.clientX - r.left) * 512 / r.width, (ev.clientY - r.top) * 512 / r.height]; }
+  function handleAt(ev) {
+    const s = P.sprites[curSprite]; if (!sel || sel.s !== s) return null;
+    const cell = 512 / Math.max(s.w, s.h), [px, py] = canvasXY(ev);
+    return HANDLES.find(h => { const [hx, hy] = handlePos(h, cell); return Math.abs(px - hx) <= 9 * scrK() && Math.abs(py - hy) <= 9 * scrK(); }) || null;
+  }
+  function scalePixels(src, w, h) { // nearest-pixel scaling, keeps it crisp
+    const out = new Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[y * w + x] = src.px[Math.floor(y * src.h / h) * src.w + Math.floor(x * src.w / w)];
+    return out;
+  }
+  function resizeMove(ev) {
+    const s = P.sprites[curSprite], cell = 512 / Math.max(s.w, s.h), [px, py] = canvasXY(ev);
+    const ex = Math.round(px / cell), ey = Math.round(py / cell), d = selDrag;
+    let { x0, y0, x1, y1 } = d;
+    if (d.h.includes('w')) x0 = Math.min(ex, x1 - 1);
+    if (d.h.includes('e')) x1 = Math.max(ex, x0 + 1);
+    if (d.h.includes('n')) y0 = Math.min(ey, y1 - 1);
+    if (d.h.includes('s')) y1 = Math.max(ey, y0 + 1);
+    const w = Math.min(x1 - x0, 64), h = Math.min(y1 - y0, 64);
+    Object.assign(sel, { x: x0, y: y0, w, h, float: scalePixels(sel.src, w, h) });
+    drawSprite();
+  }
+  function commitSel(keep) {
+    if (sel && sel.float) {
+      const s = sel.s;
+      sel.float.forEach((v, k) => {
+        const x = sel.x + (k % sel.w), y = sel.y + Math.floor(k / sel.w);
+        if (v !== P.transparent && x >= 0 && y >= 0 && x < s.w && y < s.h) s.pixels[y * s.w + x] = v;
+      });
+      sel.float = null;
+      // keep only the part of the box that is still on the sprite
+      const x0 = Math.max(0, sel.x), y0 = Math.max(0, sel.y), x1 = Math.min(s.w, sel.x + sel.w), y1 = Math.min(s.h, sel.y + sel.h);
+      sel = x1 > x0 && y1 > y0 ? Object.assign(sel, { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) : null;
+      save(); renderLists();
+    }
+    if (!keep) sel = null;
+    drawSprite();
+  }
+  function copySel() { if (!sel) return false; clip = { w: sel.w, h: sel.h, px: selPixels() }; toast('Copied ' + sel.w + '×' + sel.h); return true; }
+  function deleteSel() {
+    if (!sel) return;
+    if (!sel.float) { pushUndo(sel.s); clearRect(); }
+    sel = null; save(); renderLists(); drawSprite();
+  }
+  function pasteSel() {
+    const s = P.sprites[curSprite]; if (!clip || !s) return;
+    commitSel(false); pushUndo(s);
+    sel = { s, x: 0, y: 0, w: clip.w, h: clip.h, float: clip.px.slice() };
+    setTool('select'); drawSprite(); toast('Pasted. Drag it into place, then click outside or press Enter.');
+  }
+  function flipSel(dir) { // flip just the selected area
+    lift();
+    const f = sel.float.slice();
+    sel.src = null;
+    sel.float = f.map((_, k) => { const i = k % sel.w, j = Math.floor(k / sel.w); return dir === 'h' ? f[j * sel.w + (sel.w - 1 - i)] : f[(sel.h - 1 - j) * sel.w + i]; });
+    drawSprite();
+  }
+  function selectDown(ev) {
+    const s = P.sprites[curSprite]; const [x, y] = cellRaw(ev);
+    if (sel && sel.s !== s) sel = null;
+    const hnd = handleAt(ev);
+    if (hnd) {
+      lift();
+      if (!sel.src) sel.src = { w: sel.w, h: sel.h, px: sel.float.slice() };
+      selDrag = { mode: 'resize', h: hnd, x0: sel.x, y0: sel.y, x1: sel.x + sel.w, y1: sel.y + sel.h };
+      drawSprite(); return;
+    }
+    if (inSel(x, y)) { lift(); selDrag = { mode: 'move', ox: x - sel.x, oy: y - sel.y }; }
+    else {
+      commitSel(false);
+      const cx = Math.max(0, Math.min(s.w - 1, x)), cy = Math.max(0, Math.min(s.h - 1, y));
+      selDrag = { mode: 'box', ax: cx, ay: cy, moved: false };
+      sel = { s, x: cx, y: cy, w: 1, h: 1, float: null };
+    }
+    drawSprite();
+  }
+  function selectMove(ev) {
+    if (!selDrag) { // just hovering: show what dragging here would do
+      const [x, y] = cellRaw(ev), h = handleAt(ev);
+      sc.style.cursor = h ? CURSOR[h] : inSel(x, y) ? 'move' : 'crosshair';
+      return;
+    }
+    if (selDrag.mode === 'resize') { resizeMove(ev); return; }
+    const s = P.sprites[curSprite]; const [x, y] = cellRaw(ev);
+    if (selDrag.mode === 'move') { sel.x = x - selDrag.ox; sel.y = y - selDrag.oy; }
+    else {
+      const cx = Math.max(0, Math.min(s.w - 1, x)), cy = Math.max(0, Math.min(s.h - 1, y));
+      if (cx !== selDrag.ax || cy !== selDrag.ay) selDrag.moved = true;
+      sel.x = Math.min(cx, selDrag.ax); sel.y = Math.min(cy, selDrag.ay);
+      sel.w = Math.abs(cx - selDrag.ax) + 1; sel.h = Math.abs(cy - selDrag.ay) + 1;
+    }
+    drawSprite();
+  }
+  function selectUp() {
+    if (selDrag && selDrag.mode === 'box' && !selDrag.moved) sel = null; // a plain click just deselects
+    selDrag = null; drawSprite();
+  }
+  // keys for the selection: Ctrl+C/X/V/A, Del, Enter/Esc, arrows to nudge
+  document.addEventListener('keydown', (e) => {
+    if (view !== 'sprite' || running || isTypingAnywhere()) return;
+    const s = P.sprites[curSprite]; if (!s) return;
+    const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    let done = true;
+    if (ctrl && k === 'a') { commitSel(false); sel = { s, x: 0, y: 0, w: s.w, h: s.h, float: null }; setTool('select'); drawSprite(); }
+    else if (ctrl && k === 'c') done = copySel();
+    else if (ctrl && k === 'x') { if (copySel()) deleteSel(); else done = false; }
+    else if (ctrl && k === 'v') { if (clip) pasteSel(); else done = false; }
+    else if (sel && (e.key === 'Delete' || e.key === 'Backspace')) deleteSel();
+    else if (sel && (e.key === 'Enter' || e.key === 'Escape')) commitSel(false);
+    else if (sel && e.key.startsWith('Arrow')) {
+      lift();
+      sel.x += { ArrowLeft: -1, ArrowRight: 1 }[e.key] || 0; sel.y += { ArrowUp: -1, ArrowDown: 1 }[e.key] || 0;
+      drawSprite();
+    } else done = false;
+    if (done) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+
+  let painting = false, paintColor = 0;
+  function applyTool(ev, first) {
+    const s = P.sprites[curSprite]; const c = cellAt(ev); if (!c) return;
+    const [x, y] = c;
+    if (tool === 'pick') { color = s.pixels[y * s.w + x]; setTool('pen'); renderPalette(); painting = false; return; }
+    if (tool === 'fill') { if (first) { flood(s, x, y, paintColor); } painting = false; }
+    else s.pixels[y * s.w + x] = paintColor;
+    drawSprite();
+  }
+  sc.addEventListener('pointerdown', (ev) => {
+    const s = P.sprites[curSprite]; if (!s) return;
+    sc.setPointerCapture(ev.pointerId);
+    if (tool === 'select') { selectDown(ev); return; }
+    pushUndo(s);
+    painting = true;
+    paintColor = (tool === 'erase' || ev.button === 2) ? P.transparent : color;
+    applyTool(ev, true);
+  });
+  sc.addEventListener('pointermove', (ev) => {
+    if (tool === 'select') { selectMove(ev); return; }
+    if (painting && (tool === 'pen' || tool === 'erase')) applyTool(ev, false);
+  });
+  const endPaint = () => { if (tool === 'select') { selectUp(); return; } if (painting) { painting = false; save(); renderLists(); } };
+  sc.addEventListener('pointerup', endPaint); sc.addEventListener('pointercancel', endPaint);
+  sc.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  function addSprite(size = 8) {
+    let n = P.sprites.length; while (P.sprites.some(s => s.name === 'sprite' + n)) n++;
+    P.sprites.push(prepSprite({ name: 'sprite' + n, w: size, h: size, fps: 8, frames: [new Array(size * size).fill(P.transparent)] }));
+    curSprite = P.sprites.length - 1; save();
+  }
+  $('#addSprite').onclick = () => createSprite();
+  $('#sprName').oninput = (e) => {
+    const s = P.sprites[curSprite]; const old = s.name; s.name = e.target.value.replace(/[^A-Za-z0-9_\-]/g, '') || 'sprite'; renameInMaps(old, s.name); save(); renderLists(); drawSprite(); renderTabs();
+  };
+  // resize: stretch=false keeps the drawing as-is (adds empty space / cuts off the right & bottom),
+  // stretch=true scales the drawing to the new size (chunky nearest-pixel scaling)
+  const MAX_SPR = 64;
+  function resizeSprite(nw, nh, stretch) {
+    const s = P.sprites[curSprite]; if (!s) return;
+    nw = Math.max(1, Math.min(MAX_SPR, Math.round(nw) || s.w)); nh = Math.max(1, Math.min(MAX_SPR, Math.round(nh) || s.h));
+    if (nw === s.w && nh === s.h) { renderSpriteEditor(); return; }
+    if (sel) commitSel(false);
+    pushUndo(s);
+    // every frame gets resized the same way, so they stay the same size
+    s.frames = s.frames.map(src => {
+      const px = new Array(nw * nh).fill(P.transparent);
+      for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
+        if (stretch) px[y * nw + x] = src[Math.floor(y * s.h / nh) * s.w + Math.floor(x * s.w / nw)];
+        else if (x < s.w && y < s.h) px[y * nw + x] = src[y * s.w + x];
+      }
+      return px;
+    });
+    s.w = nw; s.h = nh;
+    save(); renderSpriteEditor(); renderLists(); renderTabs();
+  }
+  $('#sprW').onchange = (e) => resizeSprite(+e.target.value, P.sprites[curSprite].h, false);
+  $('#sprH').onchange = (e) => resizeSprite(P.sprites[curSprite].w, +e.target.value, false);
+  $('#sprDouble').onclick = () => { const s = P.sprites[curSprite]; if (s.w * 2 > MAX_SPR || s.h * 2 > MAX_SPR) return toast('Sprites can be at most ' + MAX_SPR + '×' + MAX_SPR); resizeSprite(s.w * 2, s.h * 2, true); };
+  $('#sprHalf').onclick = () => { const s = P.sprites[curSprite]; if (s.w < 2 || s.h < 2) return; resizeSprite(Math.ceil(s.w / 2), Math.ceil(s.h / 2), true); };
+  const xform = (fn) => () => { const s = P.sprites[curSprite]; pushUndo(s); const src = s.pixels.slice(); for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) { const [sx, sy] = fn(x, y, s); s.pixels[y * s.w + x] = src[sy * s.w + sx]; } save(); drawSprite(); renderLists(); };
+  $('#sprFlipH').onclick = () => sel && sel.s === P.sprites[curSprite] ? flipSel('h') : flipAllH();
+  const flipAllH = xform((x, y, s) => [s.w - 1 - x, y]);
+  $('#sprFlipV').onclick = () => sel && sel.s === P.sprites[curSprite] ? flipSel('v') : flipAllV();
+  const flipAllV = xform((x, y, s) => [x, s.h - 1 - y]);
+  $('#sprShiftL').onclick = xform((x, y, s) => [(x + 1) % s.w, y]);
+  $('#sprShiftR').onclick = xform((x, y, s) => [(x - 1 + s.w) % s.w, y]);
+  $('#sprShiftU').onclick = xform((x, y, s) => [x, (y + 1) % s.h]);
+  $('#sprShiftD').onclick = xform((x, y, s) => [x, (y - 1 + s.h) % s.h]);
+  $('#sprClear').onclick = () => {
+    if (sel && sel.s === P.sprites[curSprite]) { deleteSel(); return; } const s = P.sprites[curSprite]; pushUndo(s); s.pixels.fill(P.transparent); save(); drawSprite(); renderLists(); };
+  $('#sprDup').onclick = () => duplicateRes('sprite', P.sprites[curSprite]);
+  $('#sprDel').onclick = () => deleteRes('sprite', P.sprites[curSprite]);
+
+  // ------------------------------------------------------------------ map editor
+  // A map is a grid of tiles; each cell holds a sprite's name (or null = empty). In Lua:
+  // map("level1", x, y) draws it, tile_at("level1", px, py) says which sprite is at a spot.
+  let mapTool = 'paint', mapTile = null, mapDown = 0, mapUndo = [];
+  function createMap() {
+    const t = 8, w = Math.max(1, Math.floor(P.game.w / t)), h = Math.max(1, Math.floor(P.game.h / t));
+    P.maps.push({ name: uniqueName(P.maps, 'level' + (P.maps.length + 1)), w, h, tile: t, cells: new Array(w * h).fill(null) });
+    curMap = P.maps.length - 1; selected = { kind: 'map', obj: P.maps[curMap] };
+    save(); show('map');
+  }
+  function renameInMaps(oldName, newName) {
+    if (oldName === newName || !P.maps) return;
+    for (const m of P.maps) for (let i = 0; i < m.cells.length; i++) if (m.cells[i] === oldName) m.cells[i] = newName;
+  }
+  // a small canvas of a sprite's first frame, at its own pixel size (drawn scaled up)
+  const mapThumbs = new Map();
+  function sprCanvas(s) {
+    const key = s.name + ':' + s.w + 'x' + s.h + ':' + s.frames[0].join('') + ':' + P.palette.join('') + P.transparent;
+    const hit = mapThumbs.get(s); if (hit && hit.key === key) return hit.c;
+    const c = thumb(s, s.w); mapThumbs.set(s, { key, c }); return c;
+  }
+  function renderMapEditor() {
+    const m = P.maps[curMap]; if (!m) { show('empty'); return; }
+    $('#mapName').value = m.name; $('#mapW').value = m.w; $('#mapH').value = m.h; $('#mapTile').value = String(m.tile || 8);
+    if (mapTile && !P.sprites.some(s => s.name === mapTile)) mapTile = null;
+    if (!mapTile && P.sprites.length) mapTile = P.sprites[0].name;
+    // tile picker
+    const tl = $('#mapTiles'); tl.textContent = '';
+    if (!P.sprites.length) tl.innerHTML = '<div class="small muted">Make some sprites first: they are the tiles you paint with.</div>';
+    for (const s of P.sprites) {
+      const b = document.createElement('button');
+      b.className = s.name === mapTile && mapTool !== 'erase' ? 'on' : '';
+      const c = sprCanvas(s); const cc = document.createElement('canvas'); cc.width = c.width; cc.height = c.height;
+      cc.getContext('2d').drawImage(c, 0, 0); cc.style.width = cc.style.height = '24px';
+      b.appendChild(cc); const sp = document.createElement('span'); sp.textContent = s.name; b.appendChild(sp);
+      b.title = s.name + ' (' + s.w + '×' + s.h + ')';
+      b.onclick = () => { mapTile = s.name; if (mapTool === 'erase') setMapTool('paint'); renderMapEditor(); };
+      tl.appendChild(b);
+    }
+    $('#mapUsage').textContent = 'map("' + m.name + '", 0, 0)   -- draw it\n' +
+      'tile_at("' + m.name + '", x, y)  -- sprite name there\n  (nil = empty)\n' +
+      'set_tile("' + m.name + '", x, y, "' + (mapTile || 'coin') + '")\nset_tile("' + m.name + '", x, y, nil)';
+    drawMap();
+  }
+  function mapCellSize(m) {
+    const wrap = $('#mapWrap');
+    const fit = Math.floor(Math.min((wrap.clientWidth - 24) / m.w, (wrap.clientHeight - 24) / m.h));
+    return Math.max(12, Math.min(48, fit || 16));
+  }
+  function drawMap() {
+    const m = P.maps[curMap]; if (!m) return;
+    const cs = mapCellSize(m), t = m.tile || 8, cv = $('#mapCanvas');
+    cv.width = m.w * cs; cv.height = m.h * cs;
+    const ctx = cv.getContext('2d'); ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = P.palette[P.game.border] || '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
+    const byName = new Map(P.sprites.map(s => [s.name, s]));
+    for (let r = 0; r < m.h; r++) for (let c = 0; c < m.w; c++) {
+      const n = m.cells[r * m.w + c]; if (!n) continue;
+      const s = byName.get(n);
+      if (!s) { ctx.fillStyle = '#e2473b'; ctx.fillRect(c * cs + cs / 4, r * cs + cs / 4, cs / 2, cs / 2); continue; }   // sprite was deleted
+      ctx.drawImage(sprCanvas(s), c * cs, r * cs, s.w / t * cs, s.h / t * cs);
+    }
+    if ($('#mapGrid').checked && cs >= 6) {
+      ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1; ctx.beginPath();
+      for (let c = 0; c <= m.w; c++) { ctx.moveTo(c * cs + 0.5, 0); ctx.lineTo(c * cs + 0.5, cv.height); }
+      for (let r = 0; r <= m.h; r++) { ctx.moveTo(0, r * cs + 0.5); ctx.lineTo(cv.width, r * cs + 0.5); }
+      ctx.stroke();
+      // where the game screen ends (the first screenful)
+      ctx.strokeStyle = 'rgba(76,141,255,.7)'; ctx.strokeRect(0.5, 0.5, Math.min(cv.width, P.game.w / t * cs) - 1, Math.min(cv.height, P.game.h / t * cs) - 1);
+    }
+  }
+  function setMapTool(t) { mapTool = t; $$('#mapTools button').forEach(b => b.classList.toggle('on', b.dataset.mt === t)); }
+  $$('#mapTools button').forEach(b => b.onclick = () => { setMapTool(b.dataset.mt); renderMapEditor(); });
+  function mapCellAt(e) {
+    const m = P.maps[curMap], cv = $('#mapCanvas'), r = cv.getBoundingClientRect();
+    const c = Math.floor((e.clientX - r.left) / r.width * m.w), w = Math.floor((e.clientY - r.top) / r.height * m.h);
+    return (c >= 0 && w >= 0 && c < m.w && w < m.h) ? w * m.w + c : -1;
+  }
+  function mapPaint(e) {
+    const m = P.maps[curMap]; const i = mapCellAt(e); if (!m || i < 0) return;
+    const erase = mapDown === 2 || mapTool === 'erase';
+    const v = erase ? null : mapTile;
+    if (!erase && !v) { toast('Make a sprite first, then pick it as a tile'); return; }
+    if (mapTool === 'fill' && !erase) {
+      const from = m.cells[i]; if (from === v) return;
+      const st = [i];
+      while (st.length) {
+        const k = st.pop(); if (m.cells[k] !== from) continue;
+        m.cells[k] = v; const c = k % m.w, r = (k - c) / m.w;
+        if (c > 0) st.push(k - 1); if (c < m.w - 1) st.push(k + 1); if (r > 0) st.push(k - m.w); if (r < m.h - 1) st.push(k + m.w);
+      }
+    } else if (m.cells[i] === v) return;
+    else m.cells[i] = v;
+    drawMap(); save();
+  }
+  $('#mapCanvas').addEventListener('mousedown', (e) => {
+    const m = P.maps[curMap]; if (!m) return;
+    e.preventDefault();
+    mapUndo.push({ m, cells: m.cells.slice() }); if (mapUndo.length > 50) mapUndo.shift();
+    mapDown = e.button === 2 ? 2 : 1; mapPaint(e);
+  });
+  $('#mapCanvas').addEventListener('mousemove', (e) => { if (mapDown && mapTool !== 'fill') mapPaint(e); });
+  window.addEventListener('mouseup', () => { mapDown = 0; });
+  $('#mapCanvas').addEventListener('contextmenu', (e) => e.preventDefault());
+  window.addEventListener('keydown', (e) => {
+    if (view === 'map' && (e.ctrlKey || e.metaKey) && e.key === 'z' && document.activeElement.tagName !== 'INPUT') {
+      e.preventDefault(); const u = mapUndo.pop(); if (u) { u.m.cells = u.cells; save(); drawMap(); }
+    }
+  });
+  window.addEventListener('resize', () => { if (view === 'map') drawMap(); });
+  $('#mapGrid').onchange = () => drawMap();
+  $('#mapName').oninput = (e) => {
+    const m = P.maps[curMap]; if (!m) return;
+    const n = e.target.value.replace(/[^A-Za-z0-9_\-]/g, '') || 'map';
+    if (P.maps.some(x => x !== m && x.name === n)) return;
+    m.name = n; save(); renderLists(); renderTabs(); renderMapEditor();
+  };
+  // resizing keeps what's already drawn (top-left stays put)
+  function resizeMap(w, h) {
+    const m = P.maps[curMap]; if (!m) return;
+    w = Math.max(1, Math.min(250, Math.round(w) || m.w)); h = Math.max(1, Math.min(250, Math.round(h) || m.h));
+    const cells = new Array(w * h).fill(null);
+    for (let r = 0; r < Math.min(h, m.h); r++) for (let c = 0; c < Math.min(w, m.w); c++) cells[r * w + c] = m.cells[r * m.w + c];
+    m.w = w; m.h = h; m.cells = cells; save(); renderLists(); renderMapEditor();
+  }
+  $('#mapW').onchange = (e) => resizeMap(+e.target.value, P.maps[curMap].h);
+  $('#mapH').onchange = (e) => resizeMap(P.maps[curMap].w, +e.target.value);
+  $('#mapTile').onchange = (e) => { const m = P.maps[curMap]; if (m) { m.tile = +e.target.value; save(); renderLists(); renderMapEditor(); } };
+  $('#addMap').onclick = () => createMap();
+  $('#mapDel').onclick = () => {
+    const m = P.maps[curMap]; if (!m) return;
+    if (!confirm('Delete map "' + m.name + '"? This can\'t be undone.')) return;
+    P.maps.splice(curMap, 1); curMap = Math.max(0, curMap - 1);
+    tabs = tabs.filter(t => t.obj !== m); save();
+    if (P.maps.length) show('map'); else show('empty');
+  };
+
+  // ------------------------------------------------------------------ hardware form
+  // Pico and ESP32 boards use different pin numbers: switching between them puts in that board's
+  // usual wiring (screen + buttons). Applying a screen preset on an ESP32 keeps the ESP32 pins.
+  function useBoardPins(hw, switched) {
+    const b = PicoExport.BOARDS[hw.board] || {};
+    const esp = PicoExport.isEsp32(hw.board);
+    const was = hw._family || (esp ? 'rp2' : 'rp2');
+    if (esp) {
+      if (switched && was === 'esp32' && hw._board === hw.board) return;
+      Object.assign(hw, b.wiring); hw.buttons = Object.assign({}, b.buttons);
+      hw.mouse = ''; hw.mouse_rx = null;
+      if (switched) toast('Pins set to the usual ' + (hw.board === 'esp32s3' ? 'ESP32-S3' : 'ESP32') + ' wiring');
+    } else if (switched && was === 'esp32') {
+      Object.assign(hw, PicoExport.PICO_DEFAULTS.wiring); hw.buttons = Object.assign({}, PicoExport.PICO_DEFAULTS.buttons);
+      toast('Pins set back to the usual Pico wiring');
+    }
+    hw._family = esp ? 'esp32' : 'rp2'; hw._board = hw.board;
+  }
+  function renderHardware() {
+    const hw = P.hardware, g = P.game;
+    const f = $('#hwForm');
+    const num = (label, obj, key, opts = {}) => `<label class="field"><span>${label}</span><input type="number" data-obj="${obj}" data-key="${key}" value="${(obj === 'hw' ? hw : obj === 'btn' ? hw.buttons : g)[key] ?? ''}" ${opts.min !== undefined ? 'min="' + opts.min + '"' : ''} placeholder="${opts.ph || ''}"></label>`;
+    const chk = (label, key) => `<label class="field check"><input type="checkbox" data-obj="hw" data-key="${key}" ${hw[key] ? 'checked' : ''}><span>${label}</span></label>`;
+    const sel = (label, key, options) => `<label class="field"><span>${label}</span><select data-obj="hw" data-key="${key}">${options.map(([v, t]) => `<option value="${v}" ${String(hw[key]) === String(v) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
+    const mem = PicoExport.memoryReport(P);
+    const esp = PicoExport.isEsp32(hw.board);
+    const pinName = esp ? 'GPIO' : 'GP';
+    f.innerHTML = `
+      <h3>Board</h3>
+      <div class="grid">
+        ${sel('Board', 'board', Object.entries(PicoExport.BOARDS).map(([k, b]) => [k, b.label]))}
+      </div>
+      ${esp ? `<div class="note">ESP32: your Lua becomes MicroPython for the ESP32 (same engine as the Pico). Flash <b>MicroPython for ESP32</b>
+      once first (micropython.org/download, e.g. with the online ESP flasher). <code>button("bootsel")</code> is the board's <b>BOOT</b> button,
+      <code>machine.led</code> is the LED on GPIO2, <code>machine.clock_speed</code> can be 80, 160 or 240. Pins 34-39 can't be buttons (no pull-up).</div>` : ''}
+      <h3>Display</h3>
+      <div class="grid">
+        <label class="field" style="grid-column: span 2"><span>Preset (fills in the fields below)</span>
+          <select id="hwPreset"><option value="">pick one...</option>${[...new Set(Object.values(PicoExport.DISPLAY_PRESETS).map(p => p.group))].map(grp =>
+            (esp && grp !== 'Screen modules') ? '' : `<optgroup label="${grp}">` + Object.entries(PicoExport.DISPLAY_PRESETS).filter(([, p]) => p.group === grp).map(([k, p]) => `<option value="${k}" ${hw.preset === k ? 'selected' : ''}>${p.label}</option>`).join('') + '</optgroup>').join('')}</select></label>
+        ${sel('Driver chip', 'driver', [['st7789', 'ST7789'], ['st7735', 'ST7735'], ['ili9341', 'ILI9341']])}
+        ${num('Display width (px)', 'hw', 'width', { min: 1 })}
+        ${num('Display height (px)', 'hw', 'height', { min: 1 })}
+        ${sel('Rotation', 'rotation', [[0, '0°'], [1, '90°'], [2, '180°'], [3, '270°']])}
+        ${num('Column offset', 'hw', 'offx')}
+        ${num('Row offset', 'hw', 'offy')}
+        ${chk('Invert colours (most IPS panels)', 'invert')}
+        ${chk('BGR colour order', 'bgr')}
+      </div>
+      <h3>SPI wiring (GPIO numbers)</h3>
+      <div class="grid">
+        ${sel('SPI bus', 'spi', esp ? [[1, 'SPI1 (HSPI)'], [2, 'SPI2 (VSPI)']] : [[0, 'SPI0'], [1, 'SPI1']])}
+        ${num('SCK / CLK', 'hw', 'sck')} ${num('MOSI / DIN / SDA', 'hw', 'mosi')} ${num('CS', 'hw', 'cs')} ${num('DC / RS', 'hw', 'dc')}
+        ${num('RST (blank = none)', 'hw', 'rst', { ph: 'none' })} ${num('Backlight (blank = none)', 'hw', 'bl', { ph: 'none' })}
+        ${num('SPI speed (Hz)', 'hw', 'baud', { min: 1000000 })}
+      </div>
+      <h3>Buttons (GPIO, wired to GND; blank = not used)</h3>
+      <div class="grid">
+        ${['left', 'right', 'up', 'down', 'a', 'b', 'x', 'y'].map(k => num(k.toUpperCase() + (k.length === 1 ? ' button' : ''), 'btn', k, { ph: 'none' })).join('')}
+        ${num('Buzzer pin (beep / tune)', 'hw', 'buzzer', { ph: 'none' })}
+      </div>
+      ${esp ? '' : `<h3>USB mouse (optional)</h3>
+      <div class="grid">
+        ${sel('Mouse', 'mouse', [['', 'No mouse'], ['usb', 'Wired to this board (PiLua mouse firmware)'], ['bridge', 'Through a bridge board (UART)']])}
+        ${PicoExport.mouseMode(hw) === 'usb' ? num('Mouse D+ pin (D− = next pin)', 'hw', 'mouse_dp', { ph: '26' }) : ''}
+        ${PicoExport.mouseMode(hw) === 'bridge' ? num('Bridge RX pin', 'hw', 'mouse_rx', { ph: '1' }) : ''}
+      </div>
+      ${PicoExport.mouseMode(hw) === 'usb' ? `<div class="note">USB-A socket: <b>D+</b> → GP${hw.mouse_dp ?? 26}, <b>D−</b> → GP${(hw.mouse_dp ?? 26) + 1},
+      <b>VBUS</b> → VBUS (5V), <b>GND</b> → GND. Normal MicroPython can't read a USB mouse: flash the <b>PiLua mouse firmware</b>
+      (<code>firmware/pilua-mouse-rp2040.uf2</code>) instead. The Pico then runs at 120 MHz, and <code>machine.clock_speed</code> can't change it.</div>` : ''}
+      ${PicoExport.mouseMode(hw) === 'bridge' ? `<div class="note">The mouse plugs into a second RP2040 board running
+      <code>mouse_bridge/code.py</code> (CircuitPython). Wire its <b>GP0 (TX)</b> to this pin and <b>GND</b> to GND.
+      Use a UART RX pin: <b>GP1</b>, 13, 17 or 29 (UART0), or 5, 9, 21, 25 (UART1).</div>` : ''}
+      <div class="note">In the preview, your PC mouse over the screen is the mouse.</div>`}
+      <h3>Game</h3>
+      <div class="grid">
+        <label class="field"><span>Pixel scale</span><select data-obj="game" data-key="scale">${[1, 2, 3, 4].map(s => `<option value="${s}" ${(g.scale || 1) === s ? 'selected' : ''}>${s}× (each game pixel = ${s}×${s} screen pixels)</option>`).join('')}</select></label>
+        ${num('Game width (px)', 'game', 'w', { min: 8 })}
+        ${num('Game height (px)', 'game', 'h', { min: 8 })}
+        <label class="field"><span>&nbsp;</span><button id="fitGame" type="button">Fit to screen</button></label>
+        ${num('Frames per second', 'game', 'fps', { min: 1 })}
+        ${num('Border colour (0-15)', 'game', 'border', { min: 0 })}
+      </div>
+      <div class="note ${mem.ok ? '' : 'warn'}">
+        Frame buffer: <b>${mem.fbKB.toFixed(1)} KB</b> · sprites: <b>${mem.sprKB.toFixed(1)} KB</b> · usable RAM on this board ≈ <b>${mem.heap} KB</b>.
+        ${mem.ok ? 'Plenty of room.' : 'Tight squeeze. Make the game smaller or use a board with more RAM.'}
+        The game is ${g.w}×${g.h} pixels, shown as ${g.w * (g.scale || 1)}×${g.h * (g.scale || 1)} on the ${hw.width}×${hw.height} display. 2× scale fills the screen with chunky pixels and runs faster than a full-size game.
+      </div>
+      <div class="note">Speed, the board LED, screen brightness and pins are set from your Lua code, e.g. <code>machine.clock_speed = 250</code>. See Help → API docs → Pico hardware.</div>
+      <div class="note">Firmware: flash <b>MicroPython 1.20 or newer</b> for your board (from micropython.org) before uploading. Uploading needs Chrome or Edge.</div>`;
+    f.querySelectorAll('[data-obj]').forEach(inp => {
+      inp.onchange = () => {
+        const obj = inp.dataset.obj === 'hw' ? hw : inp.dataset.obj === 'btn' ? hw.buttons : g;
+        const k = inp.dataset.key;
+        let v;
+        if (inp.type === 'checkbox') v = inp.checked;
+        else if (inp.type === 'number') v = inp.value === '' ? null : Math.round(+inp.value);
+        else v = /^\d+$/.test(inp.value) ? +inp.value : inp.value;
+        if (inp.dataset.obj === 'game' && v === null) return;
+        obj[k] = v;
+        if (inp.dataset.obj === 'hw' && k !== 'board' && k !== 'overclock' && !k.startsWith('mouse')) hw.preset = '';
+        if (k === 'board') useBoardPins(hw, true);
+        if (inp.dataset.obj === 'game') { if (k === 'scale') fitGame(true); else clampGame(); }
+        save(); renderHardware(); screenChanged();
+      };
+    });
+    $('#hwPreset').onchange = (e) => {
+      const p = PicoExport.DISPLAY_PRESETS[e.target.value]; if (!p) return;
+      Object.assign(hw, JSON.parse(JSON.stringify(p)), { preset: e.target.value });
+      useBoardPins(hw, false);   // an ESP32 keeps its own pins (the preset's pins are for a Pico)
+      fitGame(false); // new screen: fill it
+      save(); renderHardware(); screenChanged();
+    };
+    $('#fitGame').onclick = () => { fitGame(false); save(); renderHardware(); screenChanged(); };
+  }
+  // keep the scaled game inside the display
+  function clampGame() {
+    const g = P.game, hw = P.hardware, s = g.scale || 1;
+    g.w = Math.max(8, Math.min(g.w, Math.floor(hw.width / s)));
+    g.h = Math.max(8, Math.min(g.h, Math.floor(hw.height / s)));
+  }
+  // onlyShrink: just make it fit; otherwise grow it to use the whole display
+  function fitGame(onlyShrink) {
+    const g = P.game, hw = P.hardware, s = g.scale || 1;
+    if (onlyShrink) { clampGame(); return; }
+    g.w = Math.floor(hw.width / s); g.h = Math.floor(hw.height / s);
+  }
+
+  // ------------------------------------------------------------------ python view
+  let pyFile = 'main.py';
+  function renderPython() {
+    let txt;
+    if (pyFile === 'main.py') {
+      try { txt = PicoExport.buildGamePy(P) + '\n# ---- main.py (starts the screen, then the game above) ----\n' + PicoExport.buildMainPy(P); }
+      catch (e) { txt = '# Cannot convert yet - fix this Lua error first:\n# ' + e.message; }
+    } else txt = PicoRuntimePy.build();
+    pyEditor.setValue(txt);
+    setTimeout(() => pyEditor.refresh(), 0);
+  }
+  $$('#pyTabs button').forEach(b => b.onclick = () => { pyFile = b.dataset.file; $$('#pyTabs button').forEach(x => x.classList.toggle('on', x === b)); renderPython(); });
+
+  // ------------------------------------------------------------------ preview
+  const screen = $('#screen'), gctx = screen.getContext('2d');
+  let machine = null, game = null, raf = 0, running = false, posTable = [], zoomCanvas = null;
+  // machine.led / machine.backlight shown in the preview
+  function setHw(k, v) {
+    if (k === 'led') $('#ledDot').classList.toggle('on', !!v);
+    if (k === 'neopixel') {
+      // neopixel(...) colours the same dot (like the RGB LED on a YD-RP2040)
+      const d = $('#ledDot');
+      d.style.background = v || '';
+      d.style.boxShadow = v ? '0 0 8px ' + v : '';
+    }
+    if (k === 'backlight') screen.style.filter = v >= 100 ? '' : 'brightness(' + Math.max(0.05, v / 100) + ')';
+  }
+  function screenChanged() { if (running) runGame(); else setupScreen(); }
+  // the preview shows the whole display (border included) at the same proportions as the real screen
+  // preview zoom: - / + buttons, Ctrl + mouse wheel over the screen, double-click for 2x.
+  // Zooming in makes the right-hand panel wider (up to 70% of the window), then it scrolls.
+  const ZOOMS = [0.5, 0.75, 1, 1.5, 2, 3, 4];
+  let previewZoom = 1;
+  try { previewZoom = ZOOMS.includes(+localStorage.getItem('pilua.previewZoom')) ? +localStorage.getItem('pilua.previewZoom') : 1; } catch (e) { }
+  function setPreviewZoom(z) {
+    previewZoom = z;
+    try { localStorage.setItem('pilua.previewZoom', z); } catch (e) { }
+    $('#zoomLabel').textContent = Math.round(z * 100) + '%';
+    setupScreen();
+  }
+  const zoomStep = (d) => setPreviewZoom(ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, ZOOMS.indexOf(previewZoom) + d))]);
+  $('#zoomIn').onclick = () => zoomStep(1);
+  $('#zoomOut').onclick = () => zoomStep(-1);
+  $('.screen-wrap').addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); zoomStep(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
+  $('#screen').addEventListener('dblclick', () => setPreviewZoom(previewZoom === 2 ? 1 : 2));
+  $('#zoomLabel').textContent = Math.round(previewZoom * 100) + '%';
+  function setupScreen() {
+    const hw = P.hardware, s = P.game.scale || 1;
+    screen.width = P.game.w; screen.height = P.game.h;
+    const k = 340 * previewZoom / Math.max(hw.width, hw.height);
+    // make room for a bigger preview by widening the right-hand panel
+    const need = Math.round(hw.width * k) + 52;
+    $('.layout').style.gridTemplateColumns = '230px 1fr ' + Math.max(380, Math.min(need, Math.round(innerWidth * 0.7))) + 'px';
+    const lcd = $('#lcd');
+    lcd.style.width = Math.round(hw.width * k) + 'px'; lcd.style.height = Math.round(hw.height * k) + 'px';
+    lcd.style.background = P.palette[P.game.border] || '#000';
+    screen.style.width = (P.game.w * s * k) + 'px'; screen.style.height = (P.game.h * s * k) + 'px';
+    gctx.fillStyle = P.palette[P.game.border] || '#000'; gctx.fillRect(0, 0, screen.width, screen.height);
+  }
+  const KEYMAP = { ArrowLeft: 0, ArrowRight: 1, ArrowUp: 2, ArrowDown: 3, KeyZ: 4, KeyX: 5, KeyA: 6, KeyS: 7, Space: 8 };   // Space = the Pico's BOOTSEL button
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'F5') { e.preventDefault(); runGame(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); saveFile(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key === 'z' && view === 'sprite' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); doUndo(); return; }
+    if (view === 'sprite' && document.activeElement.tagName !== 'INPUT' && !running) {
+      const t = { b: 'pen', e: 'erase', f: 'fill', i: 'pick', s: 'select', m: 'select' }[e.key]; if (t && !e.ctrlKey && !e.metaKey) setTool(t);
+    }
+    if (running && e.code in KEYMAP && !isTyping()) { machine.keys |= 1 << KEYMAP[e.code]; e.preventDefault(); }
+  });
+  window.addEventListener('keyup', (e) => { if (machine && e.code in KEYMAP) machine.keys &= ~(1 << KEYMAP[e.code]); });
+  window.addEventListener('blur', () => { if (machine) { machine.keys = 0; machine.mkeys = 0; } });
+  // live readout under the preview: where the game thinks the mouse is, which buttons it sees held,
+  // the wheel, and whether the game has read the mouse at all (so you can tell your mouse code works)
+  let wheelFlash = 0;
+  function showMouseInfo() {
+    const m = machine; if (!m) return;
+    const over = screen.matches(':hover');
+    $('#miPos').textContent = 'x ' + m.mx + '  y ' + m.my + (over ? '' : ' (off)');
+    $('#miL').classList.toggle('on', !!(m.mnow & 1));
+    $('#miR').classList.toggle('on', !!(m.mnow & 2));
+    $('#miM').classList.toggle('on', !!(m.mnow & 4));
+    if (m.mwheel) { wheelFlash = 12; $('#miWheel').textContent = 'wheel ' + (m.mwheel > 0 ? '+' : '') + m.mwheel; }
+    else if (wheelFlash > 0 && --wheelFlash === 0) $('#miWheel').textContent = 'wheel 0';
+    $('#miWheel').classList.toggle('on', wheelFlash > 0);
+    const u = $('#miUsed');
+    u.textContent = m.mused ? '✓ your game reads the mouse' : "your game doesn't read the mouse";
+    u.className = 'mused ' + (m.mused ? 'yes' : 'no');
+  }
+  // mouse_x() / mouse_y() / mouse_button(): the PC mouse over the preview screen stands in for the USB mouse
+  const MOUSEBIT = { 0: 1, 2: 2, 1: 4 }; // browser button -> left / right / middle bit
+  function mouseToGame(e) {
+    const r = screen.getBoundingClientRect(), W = P.game.w, H = P.game.h;
+    let x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height;
+    const z = machine.zoom || 1;
+    if (z > 1.01) { // zoomed in: undo the zoom exactly like the preview draws it
+      const rw = W / z, rh = H / z;
+      x = Math.floor(Math.min(Math.max(machine.zx - rw / 2, 0), W - rw)) + x / z;
+      y = Math.floor(Math.min(Math.max(machine.zy - rh / 2, 0), H - rh)) + y / z;
+    }
+    machine.mouseMove(x, y);
+  }
+  window.addEventListener('mousemove', (e) => { if (running && machine) mouseToGame(e); });
+  screen.addEventListener('mousedown', (e) => {
+    if (!running || !machine || !(e.button in MOUSEBIT)) return;
+    e.preventDefault(); mouseToGame(e);
+    machine.mkeys |= MOUSEBIT[e.button]; machine.mclick |= MOUSEBIT[e.button];
+  });
+  window.addEventListener('mouseup', (e) => { if (machine && e.button in MOUSEBIT) machine.mkeys &= ~MOUSEBIT[e.button]; });
+  screen.addEventListener('contextmenu', (e) => { if (running) e.preventDefault(); });
+  // mouse_wheel(): one step per wheel notch, up = +1 (touchpads: every ~50 px of scrolling)
+  let wheelPx = 0;
+  screen.addEventListener('wheel', (e) => {
+    if (!running || !machine) return;
+    e.preventDefault();
+    if (e.deltaMode !== 0) { machine.macc -= Math.sign(e.deltaY); return; }
+    wheelPx += e.deltaY;
+    while (Math.abs(wheelPx) >= 50) { machine.macc -= Math.sign(wheelPx); wheelPx -= Math.sign(wheelPx) * 50; }
+  }, { passive: false });
+  const isTyping = () => { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || (a.closest && a.closest('.CodeMirror'))); };
+
+  function luaWhere(e) {
+    if (e instanceof LuaParser.LuaError) return { file: e.file, line: e.line, msg: e.luaMsg };
+    const pos = posTable[PicoRuntimeJS.RT.$G.l];
+    return pos ? { file: pos[0], line: pos[1], msg: e.message } : { msg: e.message };
+  }
+  function reportError(e, phase) {
+    const w = luaWhere(e);
+    let msg = w.msg;
+    if (e instanceof RangeError) msg = 'stack overflow (a function keeps calling itself?)';
+    if (e instanceof ReferenceError) msg = msg.replace(/^(\w+) is not defined$/, (m, n) => "undefined variable '" + n.replace(/_$/, '') + "'");
+    log((phase ? phase + ' error' : 'Error') + (w.file ? ' in ' + w.file + ':' + w.line : '') + ': ' + msg, 'err');
+    if (w.file) {
+      const i = P.scripts.findIndex(s => s.name + '.lua' === w.file);
+      if (i >= 0) openScript(i, w.line);
+    }
+  }
+
+  function spriteData() {
+    return P.sprites.map(s => ({ name: s.name, w: s.w, h: s.h, fps: s.fps, frames: s.frames.map(f => Uint8Array.from(f)) }));
+  }
+
+  function runGame() {
+    stopGame(true);
+    setupScreen();
+    clearErrLine();
+    let compiled;
+    try {
+      const r = Transpiler.toJS(PicoExport.scriptsOf(P));
+      posTable = r.posTable;
+      compiled = PicoRuntimeJS.compileGame(r.code);
+    } catch (e) { reportError(e, 'Compile'); return; }
+    setHw('led', false); setHw('backlight', 100); setHw('neopixel', null);
+    machine = new PicoRuntimeJS.Machine({
+      w: P.game.w, h: P.game.h, palette: P.palette, transparent: P.transparent, sprites: spriteData(), log: (m) => log(m),
+      clock: PicoExport.isEsp32(P.hardware.board) ? 240 : P.hardware.board === 'pico2' ? 150 : 125, onHw: setHw, saveName: P.name,
+    });
+    const rgb = machine.palette;
+    const img = gctx.createImageData(P.game.w, P.game.h);
+    const G = PicoRuntimeJS.RT.$G;
+    try {
+      G.c = 0; const g = compiled(machine.api, PicoRuntimeJS.RT);
+      // _init/_update/_draw, or microStudio-style init/update/draw
+      game = { _init: g._init || g.init, _update: g._update || g.update, _draw: g._draw || g.draw };
+      if (game._init) { G.c = 0; game._init(); }
+    }
+    catch (e) { reportError(e, 'Runtime'); return; }
+    if (!game._update && !game._draw) log('note: add function _update() and/or function _draw() (or update/draw) to make the game run.', 'info');
+    running = true;
+    log('> running ' + P.name, 'ok');
+    const frameMs = 1000 / P.game.fps;
+    let last = performance.now(), acc = 0, frames = 0, fpsT = last;
+    const loop = (now) => {
+      if (!running) return;
+      acc += Math.min(now - last, 250); last = now;
+      let stepped = false;
+      while (acc >= frameMs) {
+        acc -= frameMs; stepped = true;
+        try {
+          machine.poll();
+          G.c = 0; if (game._update) game._update();
+          G.c = 0; if (game._draw) game._draw();
+        } catch (e) { reportError(e, 'Runtime'); stopGame(); return; }
+        frames++;
+        if (acc > frameMs * 3) acc = 0;
+      }
+      if (stepped) {
+        showMouseInfo();
+        const fb = machine.fb, d = img.data;
+        for (let i = 0; i < fb.length; i++) { const c = rgb[fb[i]]; d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255; }
+        // zoom(z, x, y): show the area around (x, y) z times bigger, worked out exactly like on the Pico
+        const z = machine.zoom || 1;
+        if (z <= 1.01) gctx.putImageData(img, 0, 0);
+        else {
+          const W = P.game.w, H = P.game.h, rw = W / z, rh = H / z;
+          const x0 = Math.floor(Math.min(Math.max(machine.zx - rw / 2, 0), W - rw));
+          const y0 = Math.floor(Math.min(Math.max(machine.zy - rh / 2, 0), H - rh));
+          if (!zoomCanvas || zoomCanvas.width !== W || zoomCanvas.height !== H) {
+            zoomCanvas = document.createElement('canvas'); zoomCanvas.width = W; zoomCanvas.height = H;
+          }
+          zoomCanvas.getContext('2d').putImageData(img, 0, 0);
+          gctx.imageSmoothingEnabled = false;
+          gctx.drawImage(zoomCanvas, x0, y0, rw, rh, 0, 0, W, H);
+        }
+      }
+      if (now - fpsT > 1000) { $('#fpsLabel').textContent = frames + ' fps'; frames = 0; fpsT = now; }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  }
+  function stopGame(quiet) {
+    if (running && !quiet) log('> stopped', 'info');
+    running = false; cancelAnimationFrame(raf); $('#fpsLabel').textContent = '';
+    if (machine && machine.silence) machine.silence();
+  }
+  $('#btnRun').onclick = runGame;
+  $('#btnStop').onclick = () => stopGame();
+
+  // ------------------------------------------------------------------ files
+  function download(blob, name) {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  const safeName = () => (P.name || 'game').replace(/[^A-Za-z0-9_\-]+/g, '_');
+  function saveFile() { download(new Blob([JSON.stringify(P, null, 1)], { type: 'application/json' }), safeName() + '.pilua.json'); toast('Project downloaded'); }
+  $('#btnSave').onclick = saveFile;
+  $('#btnOpen').onclick = () => $('#fileOpen').click();
+  $('#fileOpen').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try { loadProject(normalize(JSON.parse(await f.text()))); toast('Opened ' + f.name); }
+    catch (err) { alert('Could not open this file: ' + err.message); }
+    e.target.value = '';
+  };
+  $('#btnNew').onclick = () => {
+    if (!confirm('Start a new project? Unsaved changes to the current one will be lost (use Save first to keep them).')) return;
+    loadProject(PFSample.blankProject());
+  };
+  $('#projName').oninput = (e) => { P.name = e.target.value; save(); };
+
+  function exportFiles() {
+    try { return PicoExport.buildFiles(P); }
+    catch (e) { reportError(e, 'Convert'); return null; }
+  }
+  $('#btnZip').onclick = () => {
+    const files = exportFiles(); if (!files) return;
+    download(PicoExport.zip(files), safeName() + '_pico.zip');
+    log('saved the zip. copy everything in it onto the pico, keeping the games folder (Thonny works).', 'ok');
+  };
+
+  // ------------------------------------------------------------------ serial / upload
+  const serial = new PicoExport.PicoSerial((t) => { con.appendChild(document.createTextNode(t.replace(/\r/g, ''))); con.scrollTop = con.scrollHeight; });
+  function serialUI() { $('#serialState').textContent = serial.connected ? 'connected' : 'not connected'; $('#btnConnect').textContent = serial.connected ? 'Disconnect' : 'Connect'; }
+  async function ensureConnected() {
+    if (serial.connected) return true;
+    try { await serial.connect(); serialUI(); log('pico connected.', 'ok'); if (!uploading) setTimeout(refreshPicoFiles, 300); return true; }
+    catch (e) {
+      if (e.name !== 'NotFoundError') { log(e.message, 'err'); return false; }
+      log('no pico picked. if the list was empty:', 'info');
+      log('- does your pico show up as a drive called RPI-RP2 or RP2350? then it\'s in BOOTSEL mode. unplug it and plug it back in WITHOUT holding the white button.', 'info');
+      log('- still a drive after that? MicroPython isn\'t on it: get the .uf2 for your board from micropython.org/download and drag it onto that drive.', 'info');
+      log('- also try another USB cable (some only charge) and close Thonny if it\'s open.', 'info');
+      return false;
+    }
+  }
+  $('#btnConnect').onclick = async () => {
+    if (serial.connected) { await serial.disconnect(); serialUI(); log('pico disconnected.', 'info'); refreshPicoFiles(); return; }
+    await ensureConnected();
+  };
+  $('#btnPicoStop').onclick = async () => { if (serial.connected) await serial.interrupt(); };
+  let uploading = false;
+  $('#btnUpload').onclick = async () => {
+    if (uploading) return;
+    const files = exportFiles(); if (!files) return;
+    log('converted lua to micropython (' + files.find(f => f.name.endsWith('/game.py')).data.length + ' bytes)', 'info');
+    if (!serial.supported) { log('This browser cannot talk to USB devices. Use Microsoft Edge or Chrome, or use Export ZIP.', 'err'); return; }
+    if (!(await ensureConnected())) return;
+    uploading = true; $('#btnUpload').disabled = true;
+    try { await serial.run(files, (m) => log(m, 'info')); log('done! the game is running on the pico now.', 'ok'); }
+    catch (e) { log('Upload failed: ' + e.message, 'err'); }
+    finally { uploading = false; $('#btnUpload').disabled = false; }
+    setTimeout(refreshPicoFiles, 2500);                  // show what's on it now (after it has restarted)
+  };
+
+  // ------------------------------------------------------------------ files on the Pico
+  // Looking at the Pico's files stops the game for a moment; it restarts by itself afterwards.
+  const fmt = (n) => n < 0 ? 'folder' : n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB';
+  const TEXT_EXT = /\.(py|txt|json|lua|cfg|csv|md|ini)$/i;
+  let fmEditor = null, fmFile = null, fmBytes = null;
+  function setPicoList(html) { $('#picoFiles').innerHTML = html; }
+  async function refreshPicoFiles() {
+    if (!serial.connected) { setPicoList('<li class="muted">connect to see the files</li>'); return; }
+    if (uploading) return;
+    uploading = true;
+    setPicoList('<li class="muted">reading...</li>');
+    try {
+      const files = await serial.listFiles();
+      const ul = $('#picoFiles'); ul.innerHTML = '';
+      if (!files.length) ul.innerHTML = '<li class="muted">the pico is empty</li>';
+      const total = files.reduce((s, f) => s + Math.max(0, f.size), 0);
+      for (const f of files) {
+        const li = document.createElement('li');
+        li.className = f.size >= 0 ? 'file' : '';
+        li.title = f.size >= 0 ? 'Click to look inside' : 'A folder';
+        li.innerHTML = '<span></span><span class="sz">' + fmt(f.size) + '</span>';
+        li.firstChild.textContent = (f.size < 0 ? '📁 ' : '') + f.name;
+        if (f.size >= 0) li.onclick = () => openPicoFile(f);
+        ul.appendChild(li);
+      }
+      if (files.length) {
+        const li = document.createElement('li'); li.className = 'muted';
+        li.innerHTML = '<span>' + files.length + ' files</span><span class="sz">' + fmt(total) + '</span>';
+        ul.appendChild(li);
+      }
+    } catch (e) { setPicoList('<li class="muted">could not read the files</li>'); log('reading the pico\'s files failed: ' + e.message, 'err'); }
+    finally { uploading = false; }
+  }
+  async function openPicoFile(f) {
+    if (uploading) return;
+    uploading = true;
+    toast('reading ' + f.name + '...');
+    try { fmBytes = await serial.readFile(f.name); fmFile = f; }
+    catch (e) { log('could not read ' + f.name + ': ' + e.message, 'err'); return; }
+    finally { uploading = false; }
+    $('#fmName').textContent = f.name;
+    $('#fmInfo').textContent = fmt(fmBytes.length) + ' on the pico';
+    $('#fileModal').hidden = false;
+    const host = $('#fmHost');
+    if (TEXT_EXT.test(f.name)) {
+      host.querySelector('.binary')?.remove();
+      if (!fmEditor) fmEditor = makeEditor(host, /\.lua$/i.test(f.name) ? 'lua' : 'python', true);
+      if (hasCM) fmEditor.setOption('mode', /\.lua$/i.test(f.name) ? 'lua' : 'python');
+      host.querySelectorAll('.CodeMirror, textarea').forEach(el => el.style.display = '');
+      fmEditor.setValue(new TextDecoder().decode(fmBytes));
+      setTimeout(() => fmEditor.refresh && fmEditor.refresh(), 0);
+    } else {
+      host.querySelectorAll('.CodeMirror, textarea').forEach(el => el.style.display = 'none');
+      let b = host.querySelector('.binary');
+      if (!b) { b = document.createElement('div'); b.className = 'binary'; host.appendChild(b); }
+      b.textContent = 'This is not a text file (' + fmt(fmBytes.length) + '). Use Download to save it.';
+    }
+  }
+  $('#picoRefresh').onclick = () => refreshPicoFiles();
+  $('#fmClose').onclick = () => { $('#fileModal').hidden = true; };
+  $('#fileModal').onclick = (e) => { if (e.target.id === 'fileModal') $('#fileModal').hidden = true; };
+  $('#fmDownload').onclick = () => { if (fmFile) download(new Blob([fmBytes]), fmFile.name); };
+  $('#fmDelete').onclick = async () => {
+    if (!fmFile || uploading) return;
+    const warn = fmFile.name === 'main.py' ? '\nWithout main.py nothing starts when the Pico powers up.' : '';
+    if (!confirm('Delete ' + fmFile.name + ' from the Pico? This can\'t be undone.' + warn)) return;
+    uploading = true;
+    try { await serial.deleteFile(fmFile.name); log('deleted ' + fmFile.name + ' from the pico.', 'info'); $('#fileModal').hidden = true; }
+    catch (e) { log('could not delete ' + fmFile.name + ': ' + e.message, 'err'); }
+    finally { uploading = false; }
+    setTimeout(refreshPicoFiles, 1500);
+  };
+
+  // ------------------------------------------------------------------ help
+  function renderHelp() {
+    const rows = (list) => '<table>' + list.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join('') + '</table>';
+    $('#helpBody').innerHTML = `
+      <h2>Lua API reference</h2>
+      <p>Your game is written in Lua. Define these functions and PiLua calls them: <code>_init()</code> once at start,
+      then <code>_update()</code> and <code>_draw()</code> every frame. When you upload, the Lua is converted to MicroPython.</p>
+      <h3>Drawing</h3>${rows([
+      ['cls([c])', 'Clear the screen to colour c (default 0).'],
+      ['spr(id, x, y, [flip_x], [flip_y])', 'Draw a sprite. id is the sprite name (<code>"player"</code>) or its number (0 = first).'],
+      ['sprsize(id)', 'Returns width, height of a sprite: <code>local w, h = sprsize("player")</code>'],
+      ['spr("walk", x, y)', 'A sprite with several frames plays its animation on its own, at the speed (fps) set in the sprite editor.'],
+      ['spr("walk.2", x, y)', 'Draw one frame of an animated sprite (frames count from 1).'],
+      ['sprframes(id)', 'How many frames a sprite has: <code>local n = sprframes("walk")</code>'],
+      ['print(text, x, y, [c], [scale])', 'Draw text with the built-in 3×5 font (4 px per character, 6 px per line). scale 2, 3… makes it 2×, 3× bigger. textw(text, [scale]) gives its width.'],
+      ['textw(text)', 'Width of text in pixels.'],
+      ['pset(x, y, c) / pget(x, y)', 'Set / read one pixel.'],
+      ['line(x0, y0, x1, y1, c)', 'Draw a line.'],
+      ['rect(x, y, w, h, c) / rectfill(...)', 'Rectangle outline / filled rectangle.'],
+      ['circ(x, y, r, c) / circfill(...)', 'Circle outline / filled circle.'],
+      ['camera([x, y])', 'Offset everything drawn afterwards by -x, -y (scrolling).'],
+      ['zoom(z, [x, y])', 'Show the area around x, y z times bigger (1-4, e.g. 1.5 for a gentle zoom). zoom(1) goes back to normal.'],
+      ['SCREEN_W, SCREEN_H', 'Game area size in pixels.'],
+    ])}
+      <h3>Input</h3>${rows([
+      ['button("left")', 'true while the button is held. Names: "left" "right" "up" "down" "a" "b" "x" "y".'],
+      ['button("bootsel")', 'The white BOOTSEL button on the Pico itself: no wiring needed. Space in the preview.'],
+      ['button_pressed("a")', 'true only once, on the frame the button goes down (for jumping, shooting, menus).'],
+      ['btn / btnp', 'Short names for button / button_pressed, still work.'],
+    ])}
+      <h3>Mouse</h3>
+      <p>In the preview your PC mouse over the screen is the mouse. On the Pico, wire a USB mouse to two pins and flash the PiLua mouse firmware,
+      or use a bridge board (see <b>Hardware &amp; display → USB mouse</b>). There is no pointer on the Pico's screen, so draw your own cursor.</p>${rows([
+      ['mouse_x(), mouse_y()', 'Where the mouse is, in game pixels (0 to SCREEN_W-1 / SCREEN_H-1). Not moved by <code>camera()</code>: add the camera position yourself if you scroll.'],
+      ['mouse_button("left")', 'true while a mouse button is held. Names: "left" "right" "middle" (or 1, 2, 3). <code>mouse_button()</code> = left.'],
+      ['mouse_pressed("left")', 'true only once, on the frame the button goes down (for clicking things).'],
+      ['mouse_wheel()', 'how far the scroll wheel turned since the last frame: 1 per notch, positive = up, negative = down, 0 = not moved.'],
+    ])}
+      <h3>screen.* (microStudio style)</h3>
+      <p>Same drawing as above with microStudio-style names. Coordinates still start at the top-left and colours are palette numbers 0–15.
+      You can also name your functions <code>init()</code>, <code>update()</code> and <code>draw()</code> without the underscore.</p>${rows([
+      ['screen.clear(c)', 'Clear the screen to colour c.'],
+      ['screen.drawSprite("name", x, y)', 'Draw a sprite.'],
+      ['screen.drawText("text", x, y, size, c)', 'Draw text (size is ignored; the font is 3×5).'],
+      ['screen.fillRect(x, y, w, h, c) / drawRect', 'Filled / outlined rectangle.'],
+      ['screen.fillRound(x, y, w, h, c) / drawRound', 'Filled / outlined circle centred on x, y, w pixels wide.'],
+      ['screen.drawLine(x1, y1, x2, y2, c)', 'A line.'],
+      ['screen.setPixel(x, y, c)', 'One pixel.'],
+      ['screen.width / screen.height', 'Game size in pixels.'],
+    ])}
+      <h3>Pico hardware</h3>
+      <p>Simple words for Pico features. They turn into the right MicroPython when you export.</p>${rows([
+      ['machine.clock_speed = 250', 'Run the Pico at 250 MHz (faster game, more heat). Read it back with <code>machine.clock_speed</code>. Normal is 125 (Pico) or 150 (Pico 2).'],
+      ['machine.led = true', 'Turn the little LED on the Pico board on (false = off).'],
+      ['save_data(name, value) / load_data(name, default)', 'Keep a number, text or true/false even after the Pico is switched off (saved in save.json on its flash; in the preview, in the browser). load_data gives default if nothing was saved yet.'],
+      ['neopixel(c) / neopixel(r, g, b)', 'Colour the RGB LED on boards that have one (YD-RP2040: GP23): a palette colour, or red/green/blue 0-255. neopixel() turns it off.'],
+      ['machine.backlight = 50', 'Screen brightness from 0 to 100 (needs the backlight pin set in Game settings).'],
+      ['machine.temperature', 'The chip\'s temperature in °C.'],
+      ['machine.free_memory', 'Free memory in KB, handy for spotting memory problems.'],
+      ['machine.restart()', 'Restart the Pico.'],
+      ['pin_write(pin, on)', 'Switch a GPIO pin on or off, e.g. an LED on GP15: <code>pin_write(15, true)</code>'],
+      ['pin_read(pin)', 'true if the pin is high. Pins are pulled up, so a button to GND reads false while pressed.'],
+      ['analog_read(pin)', 'Read GP26, GP27 or GP28 as a number from 0 to 1 (e.g. a knob/potentiometer).'],
+    ])}
+      <h3>Maths &amp; helpers</h3>${rows([
+      ['rnd([n])', 'Random number 0 ≤ r &lt; n (default 1). rnd(table) picks a random element.'],
+      ['irnd(a, b)', 'Random whole number from a to b (inclusive).'],
+      ['flr ceil abs min max sqrt sgn', 'The usual. sin/cos/atan2 use radians.'],
+      ['mid(a, b, c) / clamp(v, lo, hi)', 'Middle value / limit v to a range.'],
+      ['dist(x1, y1, x2, y2)', 'Distance between two points.'],
+      ['touching("player", px, py, "coin", cx, cy)', 'true when the two sprites overlap (it uses each sprite\'s own size). <code>collide(...)</code> does the same for boxes you give the size of.'],
+      ['map("level1", x, y)', 'Draw a map from the map editor (Maps in the sidebar). Only the part on screen is drawn; <code>camera()</code> scrolls it.'],
+      ['tile_at("level1", x, y)', 'The sprite name at that pixel of the map, or nil when it\'s empty: <code>if tile_at("level1", px, py) == "wall" then</code>. (For a map drawn at 0, 0.)'],
+      ['set_tile("level1", x, y, "coin")', 'Change a tile while the game runs; <code>nil</code> empties it (e.g. a collected coin).'],
+      ['beep(note, [ms], [volume])', 'Play a note: <code>beep("C5", 100)</code> or a frequency <code>beep(880)</code>. Notes like "A4" "F#5" "Bb3". <code>beep()</code> stops. The game keeps running. On the Pico it needs a buzzer: set its pin in Hardware settings.'],
+      ['tune("C4 E4 G4 C5:2", [ms], [volume])', 'Play notes one after another (ms each, default 150). <code>:2</code> = twice as long, "R" = a rest.'],
+      ['lerp(a, b, t)', 'The value t of the way from a to b (0 = a, 1 = b, 0.5 = halfway). Every frame, <code>z = lerp(z, target, 0.1)</code> glides z smoothly to target: great for smooth zooms, cameras and health bars.'],
+      ['a +/- 5 b  /  near(a, b, 5)', 'true when a is within 5 of b (between b - 5 and b + 5). <code>if player.x +/- 5 coin.x then</code>. You can also type <code>±</code>.'],
+      ['x, y = move_towards(x, y, tx, ty, speed)', 'Move a point a step of <code>speed</code> straight towards (tx, ty); it stops exactly on it. <code>v = move_towards(v, target, speed)</code> does the same for one number.'],
+      ['collide(ax, ay, aw, ah, bx, by, bw, bh)', 'true if two rectangles overlap.'],
+      ['time()', 'Seconds since the game started.'],
+      ['log(...)', 'Print to the console (USB serial on the Pico).'],
+      ['math.* string.* table.*', 'Common Lua library functions (floor, random, sub, format, insert, remove, concat…).'],
+      ['setmetatable(t, mt)', 'Supported for classes: methods called with <code>obj:method()</code> are looked up through <code>__index</code>.'],
+    ])}
+      <h3>Lua features that are not supported</h3>
+      <p><code>goto</code>, varargs <code>...</code>, coroutines, metamethods other than <code>__index</code>, and
+      reading inherited <em>fields</em> through <code>__index</code> (methods via <code>:</code> work). Also note: on the Pico, numbers use
+      32-bit floats, and <code>a.b(c)</code> on a class needs the function to be stored on the object itself, so use <code>a:b(c)</code> for methods.</p>
+      <h3>Hardware</h3>
+      <p>Pick your display in <b>Hardware &amp; display</b>. Supported controllers: ST7789, ST7735, ILI9341 over SPI.
+      Buttons connect between a GPIO pin and GND (internal pull-ups are used).</p>
+      <pre>Pico  →  TFT          (default wiring, change it in Hardware)
+GP10  →  SCK / CLK
+GP11  →  MOSI / DIN / SDA
+GP9   →  CS
+GP8   →  DC / RS
+GP12  →  RST
+GP13  →  BL (backlight)
+3V3   →  VCC        GND → GND</pre>
+      <h3>Uploading</h3>
+      <p>1. Flash MicroPython (1.20+) onto the Pico/Pico 2. 2. Open PiLua in Chrome or Edge (served from <code>http://localhost</code>).
+      3. Click <b>Upload to Pico</b> and choose the board's serial port. PiLua writes <code>main.py</code>, <code>game*.py</code>, <code>pge*.py</code> and
+      <code>sprites.bin</code> and restarts the board, so the game also starts on its own at power-up.
+      Without Web Serial, use <b>Export ZIP</b> and copy the four files with Thonny.</p>`;
+  }
+
+  // ------------------------------------------------------------------ multiplayer coding
+  // Everyone in a session works on the host's project. Typing goes out as small edits, and each one
+  // carries the length the text should have afterwards: if two people's edits ever cross and the
+  // copies drift apart, the host's copy wins and is sent out again. Everything else (sprites, the
+  // script list, settings) goes out as the whole project, but only when it really changed.
+  let mpSess = null, mpMode = null, mpApplying = false, mpLastMeta = '', mpMetaTimer = null;
+  const mpCursors = new Map();       // player id -> { sid, line, ch }
+  let mpMarks = [];
+  const BACKUP_KEY = 'pilua.project.before-multiplayer';
+  const sidOf = (s) => s.id || (s.id = Math.random().toString(36).slice(2, 10));
+  const scriptById = (id) => P.scripts.find(s => s.id === id);
+  const mpName = () => { try { return localStorage.getItem('pilua.name') || 'Player'; } catch (e) { return 'Player'; } };
+  const mpLive = () => !!(mpSess && mpSess.active && mpSess.connectedCount > 0);
+  function mpStatus(msg, cls) { const e = $('#mpStatus'); e.textContent = msg || ''; e.className = 'small ' + (cls || ''); }
+  // the project without its code (to see if anything besides typing changed)
+  const mpMeta = () => JSON.stringify(Object.assign({}, P, { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name })) }));
+  const mpProject = () => Object.assign(JSON.parse(JSON.stringify(P)), { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, code: sc.code })) });
+
+  mpHook = () => {
+    if (!mpLive() || mpApplying) return;
+    clearTimeout(mpMetaTimer);
+    mpMetaTimer = setTimeout(() => {
+      if (!mpLive()) return;
+      const m = mpMeta();
+      if (m === mpLastMeta) return;
+      mpLastMeta = m;
+      mpSess.broadcast({ t: 'meta', p: mpProject() });
+    }, 400);
+  };
+  // my typing -> everyone
+  editor.on('change', (cm, ch) => {
+    if (!mpLive() || mpApplying || ch.origin === 'remote' || ch.origin === 'setValue') return;
+    const sc = P.scripts[curScript]; if (!sc) return;
+    mpSess.broadcast({ t: 'edit', sid: sidOf(sc), from: ch.from, to: ch.to, text: ch.text.join('\n'), len: cm.getValue().length });
+  });
+  // my cursor -> everyone (a few times a second at most)
+  let mpCurT = 0, mpCurTimer = null;
+  editor.on('cursorActivity', (cm) => {
+    if (!mpLive()) return;
+    const send = () => { const sc = P.scripts[curScript]; if (!sc || !mpLive()) return; const c = cm.getCursor(); mpCurT = Date.now(); mpSess.broadcast({ t: 'cur', sid: sidOf(sc), line: c.line, ch: c.ch }); };
+    clearTimeout(mpCurTimer);
+    if (Date.now() - mpCurT > 120) send(); else mpCurTimer = setTimeout(send, 120);
+  });
+  // everyone else's cursors, in the script I'm looking at
+  function mpRenderCursors() {
+    mpMarks.forEach(m => m.clear()); mpMarks = [];
+    if (!hasCM || !mpLive()) return;
+    const sc = P.scripts[curScript]; if (!sc) return;
+    for (const [id, c] of mpCursors) {
+      const pl = mpSess.players.get(id); if (!pl || c.sid !== sc.id) continue;
+      const w = document.createElement('span'); w.className = 'mpcur'; w.style.borderColor = pl.color;
+      const b = document.createElement('b'); b.textContent = pl.name; b.style.background = pl.color; w.appendChild(b);
+      mpMarks.push(editor.setBookmark({ line: c.line, ch: c.ch }, { widget: w, insertLeft: true }));
+    }
+  }
+  if (hasCM) editor.on('swapDoc', () => setTimeout(mpRenderCursors, 0));
+
+  function mpApplyEdit(m) {
+    const sc = scriptById(m.sid); if (!sc) return;
+    const doc = docFor(sc);
+    mpApplying = true;
+    try { doc.replaceRange(m.text, m.from, m.to, 'remote'); } catch (e) { } finally { mpApplying = false; }
+    sc.code = doc.getValue();
+    if (sc.code.length !== m.len) {
+      // our copies drifted apart: the host's copy is the right one
+      if (mpSess.role === 'host') mpSess.broadcast({ t: 'text', sid: m.sid, code: sc.code });
+      else mpSess.sendTo(mpSess.links[0], { t: 'need', sid: m.sid, only: true });
+    }
+    save(); mpRenderCursors();
+  }
+  function mpApplyText(m) {
+    const sc = scriptById(m.sid); if (!sc) return;
+    const doc = docFor(sc);
+    if (doc.getValue() !== m.code) {
+      const c = doc.getCursor();
+      mpApplying = true; doc.setValue(m.code); doc.setCursor(c); mpApplying = false;
+    }
+    sc.code = m.code; save(); mpRenderCursors();
+  }
+  // someone changed sprites / scripts / settings: take theirs, but keep my own copy of any script
+  // we both have (its text is kept in step by the edits)
+  function mpApplyMeta(p) {
+    mpApplying = true;
+    const was = P.scripts[curScript];
+    const scripts = p.scripts.map(rs => { const loc = scriptById(rs.id); if (loc) { loc.name = rs.name; return loc; } return { id: rs.id, name: rs.name, code: rs.code || '' }; });
+    const q = normalize(Object.assign({}, p, { scripts: [] }));
+    P.maps = q.maps; P.sprites = q.sprites; P.palette = q.palette; P.game = q.game; P.hardware = q.hardware; P.transparent = q.transparent; P.name = q.name;
+    P.scripts = scripts;
+    $('#projName').value = P.name;
+    curSprite = Math.min(curSprite, Math.max(0, P.sprites.length - 1));
+    const ni = P.scripts.indexOf(was);
+    if (ni >= 0) curScript = ni;
+    else if (view === 'script') { mpApplying = false; openScript(0); mpApplying = true; }
+    renderLists(); renderTabs();
+    if (view === 'sprite') { if (P.sprites.length) renderSpriteEditor(); else show('empty'); }
+    if (view === 'hardware') renderHardware();
+    if (!running) setupScreen();
+    mpLastMeta = mpMeta();
+    mpApplying = false;
+    save();
+  }
+  function mpLoadFull(p) {
+    try { localStorage.setItem(BACKUP_KEY, JSON.stringify(P)); } catch (e) { }
+    mpApplying = true;
+    loadProject(normalize(p));
+    mpLastMeta = mpMeta();
+    mpApplying = false;
+    toast('You are now editing ' + (p.name || 'the host') + ' together');
+  }
+  function mpOnMessage(m, link) {
+    if (m.t === 'joined') {
+      if (mpSess.role === 'host') {
+        mpSess.sendTo(link, { t: 'full', p: mpProject(), only: true });
+        mpLastMeta = mpMeta();
+        mpStatus(m.peer.name + ' joined!', 'ok'); log(m.peer.name + ' joined your project.', 'ok');
+      } else { mpStatus('Connected to ' + m.peer.name + '!', 'ok'); log('connected to ' + m.peer.name + "'s project.", 'ok'); }
+      mpMode = null; renderMP();
+    } else if (m.t === 'left') {
+      mpCursors.delete(m.peer.id); mpRenderCursors();
+      log((m.peer.name || 'someone') + ' left.', 'info');
+      if (mpSess.role === null) mpEnded('The host left, so the session ended.');
+      renderMP();
+    } else if (m.t === 'full') { mpLoadFull(m.p); renderMP(); }
+    else if (m.t === 'edit') mpApplyEdit(m);
+    else if (m.t === 'text') mpApplyText(m);
+    else if (m.t === 'need') { const sc = scriptById(m.sid); if (sc) mpSess.sendTo(link, { t: 'text', sid: m.sid, code: sc.code, only: true }); }
+    else if (m.t === 'meta') mpApplyMeta(m.p);
+    else if (m.t === 'cur') { mpCursors.set(m.by, { sid: m.sid, line: m.line, ch: m.ch }); mpRenderCursors(); }
+  }
+  function mpEnded(why) {
+    mpCursors.clear(); mpRenderCursors(); mpMode = null;
+    let backup = null; try { backup = localStorage.getItem(BACKUP_KEY); } catch (e) { }
+    if (backup && confirm(why + '\n\nGo back to your own project? (Cancel keeps this one.)')) {
+      try { loadProject(normalize(JSON.parse(backup))); localStorage.removeItem(BACKUP_KEY); } catch (e) { }
+    } else if (why) toast(why);
+    renderMP();
+  }
+  function mpSession() {
+    if (!mpSess) mpSess = new PFMulti.Session(mpName(), mpOnMessage, renderMP);
+    mpSess.me.name = mpName();
+    return mpSess;
+  }
+  function renderMP() {
+    const live = mpLive(), active = !!(mpSess && mpSess.active);
+    $('#mpStart').hidden = active || mpMode !== null;
+    $('#mpHostStep').hidden = !(mpMode === 'host' && mpSess && mpSess.pending);
+    $('#mpJoinStep').hidden = !(mpMode === 'join' && !live);
+    $('#mpLive').hidden = !(live || (active && mpSess.role === 'host' && !mpSess.pending));
+    $('#mpMore').hidden = !(mpSess && mpSess.role === 'host');
+    const ps = mpSess ? [...mpSess.players.values()] : [];
+    $('#mpList').innerHTML = '';
+    for (const p of ps) {
+      const li = document.createElement('li'); const dot = document.createElement('i'); dot.style.background = p.color;
+      li.appendChild(dot); li.appendChild(document.createTextNode(p.name + (p.id === mpSess.me.id ? ' (you)' : '')));
+      $('#mpList').appendChild(li);
+    }
+    const chips = $('#mpPlayers'); chips.innerHTML = '';
+    if (live) for (const p of ps) { const c = document.createElement('i'); c.style.background = p.color; c.textContent = (p.name || '?')[0].toUpperCase(); c.title = p.name; chips.appendChild(c); }
+    $('#btnMulti').classList.toggle('on', live);
+  }
+  const copyText = (id) => { const t = $(id); t.select(); try { navigator.clipboard.writeText(t.value); toast('Copied!'); } catch (e) { document.execCommand('copy'); } };
+  $('#btnMulti').onclick = () => { $('#mpName').value = mpName(); renderMP(); $('#mpModal').hidden = false; };
+  $('#mpClose').onclick = () => { $('#mpModal').hidden = true; };
+  $('#mpName').oninput = (e) => { try { localStorage.setItem('pilua.name', e.target.value.trim() || 'Player'); } catch (_) { } if (mpSess) mpSess.me.name = mpName(); };
+  $('#mpHost').onclick = async () => {
+    if (!window.RTCPeerConnection) { mpStatus('This browser cannot do multiplayer. Use Chrome or Edge.', 'err'); return; }
+    mpSession(); mpMode = 'host'; mpStatus('Making your invite code...');
+    try { $('#mpInvite').value = await mpSess.invite(); $('#mpAnswerIn').value = ''; mpStatus('Send the invite code, then paste their answer code below.'); }
+    catch (e) { mpStatus('Could not make a code: ' + e.message, 'err'); }
+    renderMP();
+  };
+  $('#mpMore').onclick = () => $('#mpHost').onclick();
+  $('#mpConnect').onclick = async () => {
+    try { const n = await mpSess.accept($('#mpAnswerIn').value); mpStatus('Connecting to ' + (n || 'your friend') + '...'); }
+    catch (e) { mpStatus(e.message, 'err'); }
+    renderMP();
+  };
+  $('#mpJoin').onclick = () => { mpMode = 'join'; $('#mpAnswerBox').hidden = true; $('#mpInviteIn').value = ''; mpStatus(''); renderMP(); };
+  $('#mpJoinGo').onclick = async () => {
+    if (!window.RTCPeerConnection) { mpStatus('This browser cannot do multiplayer. Use Chrome or Edge.', 'err'); return; }
+    mpSession(); mpStatus('Making your answer code...');
+    try {
+      const r = await mpSess.join($('#mpInviteIn').value);
+      $('#mpAnswer').value = r.code; $('#mpAnswerBox').hidden = false;
+      mpStatus('Send the answer code back to ' + (r.host || 'the host') + '.');
+    } catch (e) { mpStatus(e.message, 'err'); }
+    renderMP();
+  };
+  $('#mpCopyInvite').onclick = () => copyText('#mpInvite');
+  $('#mpCopyAnswer').onclick = () => copyText('#mpAnswer');
+  $('#mpLeave').onclick = () => {
+    if (!mpSess) return;
+    const guest = mpSess.role === 'guest';
+    mpSess.leave(); mpStatus('');
+    if (guest) mpEnded('You left the session.'); else { mpCursors.clear(); mpRenderCursors(); mpMode = null; renderMP(); }
+  };
+  window.addEventListener('beforeunload', () => { if (mpSess) mpSess.leave(); });
+
+  // ------------------------------------------------------------------ boot
+  function loadProject(p) {
+    stopGame(true);
+    P = p; docs.clear(); undo.clear(); curSprite = 0; curScript = 0; tabs = []; selected = null;
+    $('#projName').value = P.name;
+    save(); setupScreen();
+    const m = P.scripts.findIndex(s => s.name === 'main');
+    openScript(m >= 0 ? m : 0);
+  }
+  renderHelp();
+  loadProject(loadInitial());
+  serialUI();
+  if (!hasCM) log('no internet, so the code editor is plain text for now.', 'info');
+  log('pilua v0.1 ready.', 'info');
+})();

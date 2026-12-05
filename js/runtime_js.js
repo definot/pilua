@@ -1,0 +1,565 @@
+// PiLua - JavaScript runtime used for the in-editor preview.
+// Mirrors pge.py so games behave the same in the editor and on the Pico.
+(function (global) {
+  'use strict';
+  const MTK = Symbol('metatable');
+
+  class LuaRuntimeError extends Error {}
+  const err = (m) => { throw new LuaRuntimeError(m); };
+
+  function typeOf(v) {
+    if (v === undefined || v === null) return 'nil';
+    const t = typeof v;
+    if (t === 'boolean') return 'boolean';
+    if (t === 'number') return 'number';
+    if (t === 'string') return 'string';
+    if (v instanceof Map) return 'table';
+    if (t === 'function') return 'function';
+    if (Array.isArray(v)) return typeOf(v[0]);
+    return 'userdata';
+  }
+  function num2s(x) {
+    if (Number.isNaN(x)) return 'nan';
+    if (!Number.isFinite(x)) return x > 0 ? 'inf' : '-inf';
+    if (Number.isInteger(x) && Math.abs(x) < 1e15) return String(x);
+    let s = x.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+    return s === '-0' ? '0' : s;
+  }
+  let idc = 0; const ids = new WeakMap();
+  const idOf = (o) => { if (!ids.has(o)) ids.set(o, ++idc * 16 + 0x20000000); return ids.get(o).toString(16); };
+  function tostring(v) {
+    const t = typeof v;
+    if (t === 'string') return v;
+    if (t === 'number') return num2s(v);
+    if (v === undefined || v === null) return 'nil';
+    if (v === true) return 'true';
+    if (v === false) return 'false';
+    if (v instanceof Map) return 'table: 0x' + idOf(v);
+    if (Array.isArray(v)) return v.length ? tostring(v[0]) : 'nil';
+    return 'function: 0x' + idOf(v);
+  }
+  const L_s = (v) => {
+    if (typeof v === 'string') return v;
+    if (typeof v === 'number') return num2s(v);
+    err('attempt to concatenate a ' + typeOf(v) + ' value');
+  };
+  const L_len = (v) => {
+    if (typeof v === 'string') return v.length;
+    if (!(v instanceof Map)) err('attempt to get length of a ' + typeOf(v) + ' value');
+    let n = v.size - (v.has(MTK) ? 1 : 0);
+    if (n === 0) return 0;
+    if (v.get(n) !== undefined) { while (v.get(n + 1) !== undefined) n++; return n; }
+    let i = 0; while (v.get(i + 1) !== undefined) i++;
+    return i;
+  };
+  function L_index(o, k) {
+    let v = o.get(k);
+    while (v === undefined) {
+      const mt = o.get(MTK);
+      if (!mt) return undefined;
+      const ix = mt.get('__index');
+      if (ix === undefined) return undefined;
+      if (!(ix instanceof Map)) return ix(o, k);
+      o = ix; v = o.get(k);
+    }
+    return v;
+  }
+  const RT = {};
+  const ar = (op, f) => (a, b) => {
+    if (typeof a !== 'number' || typeof b !== 'number') {
+      const bad = typeof a !== 'number' ? a : b;
+      err('attempt to perform arithmetic (' + op + ') on a ' + typeOf(bad) + ' value');
+    }
+    return f(a, b);
+  };
+  const cmp = (f) => (a, b) => {
+    const ta = typeof a, tb = typeof b;
+    if (ta === tb && (ta === 'number' || ta === 'string')) return f(a, b);
+    err('attempt to compare ' + typeOf(a) + ' with ' + typeOf(b));
+  };
+  Object.assign(RT, {
+    $G: { l: 0, c: 0 },
+    L_t: (v) => v !== undefined && v !== null && v !== false,
+    L_cat: (...a) => a.map(L_s).join(''),
+    L_len,
+    L_mod: ar('%', (a, b) => a - Math.floor(a / b) * b),
+    L_aradd: ar('+', (a, b) => a + b), L_arsub: ar('-', (a, b) => a - b),
+    L_armul: ar('*', (a, b) => a * b), L_ardiv: ar('/', (a, b) => a / b),
+    L_lt: cmp((a, b) => a < b), L_ltg: cmp((a, b) => a > b), L_lte: cmp((a, b) => a <= b), L_ltge: cmp((a, b) => a >= b),
+    L_num: (v, what) => { if (typeof v !== 'number') err("'" + what + "' value must be a number"); return v; },
+    L_tab: (pairs) => { const m = new Map(); for (const [k, v] of pairs) if (v !== undefined) m.set(k, v); return m; },
+    L_ix: (o, k) => {
+      if (o instanceof Map) return o.get(k);
+      err('attempt to index a ' + typeOf(o) + ' value' + (typeof k === 'string' ? " (field '" + k + "')" : ''));
+    },
+    L_set: (o, k, v) => {
+      if (!(o instanceof Map)) err('attempt to index a ' + typeOf(o) + ' value' + (typeof k === 'string' ? " (field '" + k + "')" : ''));
+      if (k === undefined) err('table index is nil');
+      if (v === undefined) o.delete(k); else o.set(k, v);
+    },
+    L_call: (f, name) => {
+      if (typeof f !== 'function') err("attempt to call a " + typeOf(f) + " value ('" + name + "')");
+      return f;
+    },
+    L_mc: (o, k, ...a) => {
+      let f;
+      if (o instanceof Map) f = L_index(o, k);
+      else if (typeof o === 'string') f = RT.string.get(k);
+      else err('attempt to index a ' + typeOf(o) + " value (calling method '" + k + "')");
+      if (typeof f !== 'function') err("attempt to call a nil value (method '" + k + "')");
+      return f(o, ...a);
+    },
+    L_multi: (arr) => arr,
+    L_mv: (r, n) => {
+      const out = Array.isArray(r) ? r.slice(0, Math.max(n, r.length)) : [r];
+      while (out.length < n) out.push(undefined);
+      return out;
+    },
+    L_pairs: (t) => {
+      if (!(t instanceof Map)) err("bad argument to 'pairs' (table expected, got " + typeOf(t) + ')');
+      const out = []; for (const [k, v] of t) if (k !== MTK && v !== undefined) out.push([k, v]); return out;
+    },
+    L_ipairs: function* (t) {
+      if (!(t instanceof Map)) err("bad argument to 'ipairs' (table expected, got " + typeOf(t) + ')');
+      for (let i = 1; ; i++) { const v = t.get(i); if (v === undefined) return; yield [i, v]; }
+    },
+    L_iter: function* (n, f, s, c) {
+      if (Array.isArray(f)) { for (const it of f) yield n === 1 ? it[0] : it; return; }
+      if (typeof f !== 'function') err("attempt to call a " + typeOf(f) + " value (for iterator)");
+      const args = s !== undefined || c !== undefined;
+      while (true) {
+        const r = args ? f(s, c) : f();
+        if (Array.isArray(r)) {
+          if (!r.length || r[0] === undefined) return;
+          c = r[0]; yield n === 1 ? r[0] : RT.L_mv(r, n);
+        } else {
+          if (r === undefined) return;
+          c = r; yield n === 1 ? r : RT.L_mv(r, n);
+        }
+      }
+    },
+    L_hang: () => err('this loop never ends, so the game froze. PiLua already repeats your code 30 times a second: instead of "while true do", put it inside function _draw() ... end'),
+    L_mget: (k) => RT.cur.mget(k),
+    L_mset: (k, v) => RT.cur.mset(k, v),
+  });
+
+  // ---- Lua stdlib subset
+  const rand = () => Math.random();
+  const irnd = (a, b) => { if (b === undefined) { b = a; a = 0; } a = Math.trunc(a); b = Math.trunc(b); return a + Math.floor(rand() * (b - a + 1)); };
+  const unpack = (t, i = 1, j) => { if (j === undefined) j = L_len(t); const r = []; for (let k = i; k <= j; k++) r.push(t.get(k)); return r; };
+  const lib = {
+    math_floor: Math.floor, math_ceil: Math.ceil, math_abs: Math.abs, math_sqrt: Math.sqrt, math_sin: Math.sin,
+    math_cos: Math.cos, math_tan: Math.tan, math_exp: Math.exp, math_min: Math.min, math_max: Math.max,
+    math_pi: Math.PI, math_huge: Infinity, math_maxinteger: 0x7fffffff, math_mininteger: -0x80000000,
+    math_atan: (y, x) => x === undefined ? Math.atan(y) : Math.atan2(y, x),
+    math_log: (x, b) => b === undefined ? Math.log(x) : Math.log(x) / Math.log(b),
+    math_fmod: (a, b) => a % b,
+    math_tointeger: (x) => x === Math.floor(x) ? x : undefined,
+    math_random: (m, n) => m === undefined ? rand() : n === undefined ? irnd(1, m) : irnd(m, n),
+    math_randomseed: () => { },
+    string_len: (s) => s.length,
+    string_sub: (s, i = 1, j = -1) => {
+      const n = s.length; i = Math.trunc(i); j = Math.trunc(j);
+      if (i < 0) i = Math.max(n + i + 1, 1); else if (i === 0) i = 1;
+      if (j < 0) j = n + j + 1; else if (j > n) j = n;
+      return i <= j ? s.slice(i - 1, j) : '';
+    },
+    string_upper: (s) => s.toUpperCase(), string_lower: (s) => s.toLowerCase(),
+    string_rep: (s, n, sep = '') => n > 0 ? Array(Math.trunc(n)).fill(s).join(sep) : '',
+    string_reverse: (s) => [...s].reverse().join(''),
+    string_format: (fmt, ...a) => {
+      let i = 0;
+      return fmt.replace(/%([-+ 0#]*)(\d*)(?:\.(\d+))?([dioxXfeEgGsqc%])/g, (m, flags, width, prec, conv) => {
+        if (conv === '%') return '%';
+        const v = a[i++];
+        let s;
+        switch (conv) {
+          case 'd': case 'i': s = String(Math.trunc(v)); break;
+          case 'x': s = Math.trunc(v).toString(16); break;
+          case 'X': s = Math.trunc(v).toString(16).toUpperCase(); break;
+          case 'o': s = Math.trunc(v).toString(8); break;
+          case 'f': case 'F': s = Number(v).toFixed(prec === undefined ? 6 : +prec); break;
+          case 'e': case 'E': s = Number(v).toExponential(prec === undefined ? 6 : +prec); if (conv === 'E') s = s.toUpperCase(); break;
+          case 'g': case 'G': s = String(Number(Number(v).toPrecision(prec === undefined ? 6 : Math.max(1, +prec)))); break;
+          case 'c': s = String.fromCharCode(v); break;
+          default: s = tostring(v); if (prec !== undefined) s = s.slice(0, +prec);
+        }
+        if (flags.includes('+') && typeof v === 'number' && v >= 0 && 'dfieEgG'.includes(conv)) s = '+' + s;
+        if (width && s.length < +width) {
+          if (flags.includes('-')) s = s.padEnd(+width);
+          else if (flags.includes('0') && conv !== 's') s = (s[0] === '-' ? '-' + s.slice(1).padStart(+width - 1, '0') : s.padStart(+width, '0'));
+          else s = s.padStart(+width);
+        }
+        return s;
+      });
+    },
+    string_byte: (s, i = 1) => s.charCodeAt(i - 1),
+    string_char: (...c) => String.fromCharCode(...c),
+    string_find: (s, p, init = 1) => { const i = s.indexOf(p, init - 1); return i < 0 ? undefined : [i + 1, i + p.length]; },
+    table_insert: (t, ...a) => {
+      if (a.length === 1) { t.set(L_len(t) + 1, a[0]); return; }
+      const pos = a[0], v = a[1], n = L_len(t);
+      for (let i = n; i >= pos; i--) t.set(i + 1, t.get(i));
+      t.set(pos, v);
+    },
+    table_remove: (t, pos) => {
+      const n = L_len(t); if (n === 0) return undefined;
+      if (pos === undefined) pos = n;
+      const v = t.get(pos);
+      for (let i = pos; i < n; i++) t.set(i, t.get(i + 1));
+      t.delete(n);
+      return v;
+    },
+    table_concat: (t, sep = '') => { const o = []; for (let i = 1; i <= L_len(t); i++) o.push(L_s(t.get(i))); return o.join(sep); },
+    table_unpack: (...a) => unpack(...a),
+  };
+  Object.assign(RT, lib);
+  const mkLib = (prefix) => { const m = new Map(); for (const k in lib) if (k.startsWith(prefix + '_')) m.set(k.slice(prefix.length + 1), lib[k]); return m; };
+  RT.math = mkLib('math'); RT.string = mkLib('string'); RT.table = mkLib('table');
+
+  // ---- Machine: framebuffer + API for one running game
+  class Machine {
+    constructor(opts) {
+      this.W = opts.w; this.H = opts.h;
+      this.palette = opts.palette.map(h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]);
+      this.transparent = opts.transparent;
+      this.sprites = opts.sprites; // [{name,w,h,fps,frames:[Uint8Array]}]
+      // "walk" -> [i, -1] (animate), "walk.2" -> [i, 1] (frame 2; frames count from 1 in Lua)
+      this.sprNames = new Map();
+      this.sprites.forEach((s, i) => {
+        this.sprNames.set(s.name, [i, -1]);
+        s.frames.forEach((_, k) => this.sprNames.set(s.name + '.' + (k + 1), [i, k]));
+      });
+      this.fb = new Uint8Array(this.W * this.H);
+      this.cx = 0; this.cy = 0;
+      this.zoom = 1; this.zx = 0; this.zy = 0;
+      this.bnow = 0; this.bprev = 0; this.keys = 0;
+      // mouse: position in game pixels; mkeys = buttons held now (bit 0 left, 1 right, 2 middle),
+      // mclick = buttons that went down since the last frame (so a quick click is never missed)
+      this.mx = Math.floor(this.W / 2); this.my = Math.floor(this.H / 2);
+      this.mkeys = 0; this.mclick = 0; this.mnow = 0; this.mprev = 0;
+      this.macc = 0; this.mwheel = 0;
+      this.maps = new Map();           // maps from the map editor (load_maps)
+      this.snd = { end: 0, q: [], ctx: null, osc: null, gain: null };   // beep / tune   // scroll wheel: steps collected since the last frame / this frame's steps
+      this.t0 = performance.now();
+      this.log = opts.log || console.log;
+      this.onHw = opts.onHw || (() => { });
+      this.saveName = opts.saveName || 'game';   // save_data / load_data storage name
+      this.hw = { clock_speed: opts.clock || 125, led: false, backlight: 100 };
+      this.told = new Set();
+      this.api = this.buildApi();
+      RT.cur = this;
+    }
+    px(x, y, c) { if (x >= 0 && y >= 0 && x < this.W && y < this.H) this.fb[y * this.W + x] = c; }
+    hline(x0, x1, y, c) { if (y < 0 || y >= this.H) return; if (x0 > x1) [x0, x1] = [x1, x0]; x0 = Math.max(0, x0); x1 = Math.min(this.W - 1, x1); for (let x = x0; x <= x1; x++) this.fb[y * this.W + x] = c; }
+    fillRect(x, y, w, h, c) { for (let j = 0; j < h; j++) this.hline(x, x + w - 1, y + j, c); }
+    ellipse(cx, cy, r, c, fill) {
+      // midpoint circle (same family of algorithm as framebuf.ellipse)
+      if (r <= 0) { this.px(cx, cy, c); return; }
+      let x = r, y = 0, d = 1 - r;
+      const plot = (a, b) => {
+        if (fill) { this.hline(cx - a, cx + a, cy + b, c); this.hline(cx - a, cx + a, cy - b, c); }
+        else { this.px(cx + a, cy + b, c); this.px(cx - a, cy + b, c); this.px(cx + a, cy - b, c); this.px(cx - a, cy - b, c); }
+      };
+      while (x >= y) {
+        plot(x, y); plot(y, x);
+        y++;
+        if (d < 0) d += 2 * y + 1; else { x--; d += 2 * (y - x) + 1; }
+      }
+    }
+    buildApi() {
+      const M = this, F = Math.floor;
+      const col = (c, d = 7) => (c === undefined ? d : (Math.trunc(c) & 15));
+      const bi = (i) => typeof i === 'string' ? ({ left: 0, right: 1, up: 2, down: 3, a: 4, b: 5, x: 6, y: 7, bootsel: 8 })[i] ?? 99 : Math.trunc(i);
+      // mouse buttons: "left" "right" "middle", or 1 2 3; nothing = left
+      const mbi = (b) => b === undefined ? 0 : typeof b === 'string' ? ({ left: 0, right: 1, middle: 2 })[b] ?? 99 : Math.trunc(b) - 1;
+      const sprRef = (n) => {
+        const r = typeof n === 'string' ? M.sprNames.get(n) : [Math.trunc(n), -1];
+        if (r === undefined || !M.sprites[r[0]]) err('unknown sprite ' + tostring(n));
+        return r;
+      };
+      const sprIndex = (n) => sprRef(n)[0];
+      const api = {
+        SCREEN_W: M.W, SCREEN_H: M.H,
+        cls: (c = 0) => M.fb.fill(col(c, 0)),
+        camera: (x = 0, y = 0) => { M.cx = F(x); M.cy = F(y); },
+        zoom: (z = 1, x, y) => {
+          M.zoom = Math.max(1, Math.min(4, Number(z) || 1));
+          if (x !== undefined) { M.zx = F(x) - M.cx; M.zy = F(y) - M.cy; }
+        },
+        pset: (x, y, c) => M.px(F(x) - M.cx, F(y) - M.cy, col(c)),
+        pget: (x, y) => { x = F(x) - M.cx; y = F(y) - M.cy; return (x >= 0 && y >= 0 && x < M.W && y < M.H) ? M.fb[y * M.W + x] : 0; },
+        line: (x0, y0, x1, y1, c) => {
+          x0 = F(x0) - M.cx; y0 = F(y0) - M.cy; x1 = F(x1) - M.cx; y1 = F(y1) - M.cy; c = col(c);
+          const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+          let e = dx + dy, guard = 0;
+          while (guard++ < 10000) { M.px(x0, y0, c); if (x0 === x1 && y0 === y1) break; const e2 = 2 * e; if (e2 >= dy) { e += dy; x0 += sx; } if (e2 <= dx) { e += dx; y0 += sy; } }
+        },
+        rect: (x, y, w, h, c) => {
+          x = F(x) - M.cx; y = F(y) - M.cy; w = F(w); h = F(h); c = col(c);
+          if (w < 1 || h < 1) return;
+          M.hline(x, x + w - 1, y, c); M.hline(x, x + w - 1, y + h - 1, c);
+          for (let j = y; j < y + h; j++) { M.px(x, j, c); M.px(x + w - 1, j, c); }
+        },
+        rectfill: (x, y, w, h, c) => M.fillRect(F(x) - M.cx, F(y) - M.cy, F(w), F(h), col(c)),
+        circ: (x, y, r, c) => M.ellipse(F(x) - M.cx, F(y) - M.cy, F(r), col(c), false),
+        circfill: (x, y, r, c) => M.ellipse(F(x) - M.cx, F(y) - M.cy, F(r), col(c), true),
+        print_: (s, x = 0, y = 0, c, scale = 1) => {
+          s = tostring(s); c = col(c);
+          const k = Math.max(1, Math.trunc(Number(scale) || 1));
+          x = F(x) - M.cx; y = F(y) - M.cy; const x0 = x;
+          const font = global.PFFont.table;
+          for (const ch of s) {
+            const o = ch.charCodeAt(0);
+            if (o === 10) { x = x0; y += 6 * k; continue; }
+            if (o > 32 && o < 127) {
+              const g = font[o - 32];
+              for (let r = 0; r < 5; r++) for (let b = 0; b < 3; b++) if (g[r] & (4 >> b)) {
+                if (k === 1) M.px(x + b, y + r, c); else M.fillRect(x + b * k, y + r * k, k, k, c);
+              }
+            }
+            x += 4 * k;
+          }
+        },
+        // save_data / load_data: on the Pico a file on its flash; here the browser's storage
+        save_data: (k, v) => {
+          const key = 'pilua-save:' + M.saveName;
+          let d = {};
+          try { d = JSON.parse(localStorage.getItem(key) || '{}'); } catch (e) { }
+          d[tostring(k)] = (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') ? v : tostring(v);
+          try { localStorage.setItem(key, JSON.stringify(d)); } catch (e) { }
+        },
+        load_data: (k, def) => {
+          let d = {};
+          try { d = JSON.parse(localStorage.getItem('pilua-save:' + M.saveName) || '{}'); } catch (e) { }
+          const v = d[tostring(k)];
+          return v === undefined || v === null ? def : v;
+        },
+        // the RGB LED on boards like the YD-RP2040: neopixel(colour), neopixel(r, g, b), neopixel() = off
+        neopixel: (r, g, b) => {
+          let c = [0, 0, 0];
+          if (g !== undefined && g !== null) c = [r, g, b].map(v => Math.max(0, Math.min(255, Math.trunc(Number(v) || 0))));
+          else if (r !== undefined && r !== null && r !== false && Number(r) >= 0) c = M.palette[Math.trunc(r) & 15];
+          const key = c.join(',');
+          if (key !== M.npKey) { M.npKey = key; M.onHw('neopixel', key === '0,0,0' ? null : 'rgb(' + key + ')'); }
+        },
+        textw: (s, scale = 1) => tostring(s).length * 4 * Math.max(1, Math.trunc(Number(scale) || 1)),
+        spr: (n, x, y, fx, fy) => {
+          const [si, fk] = sprRef(n), s = M.sprites[si], nf = s.frames.length;
+          // no frame given: animate at the sprite's fps, timed from game start
+          const px = s.frames[fk >= 0 ? fk : nf === 1 ? 0 : F((performance.now() - M.t0) * s.fps / 1000) % nf];
+          x = F(x) - M.cx; y = F(y) - M.cy;
+          const flx = fx !== undefined && fx !== false, fly = fy !== undefined && fy !== false;
+          const tr = M.transparent;
+          for (let j = 0; j < s.h; j++) {
+            const yy = y + j; if (yy < 0 || yy >= M.H) continue;
+            const sj = fly ? s.h - 1 - j : j;
+            for (let i = 0; i < s.w; i++) {
+              const xx = x + i; if (xx < 0 || xx >= M.W) continue;
+              const c = px[sj * s.w + (flx ? s.w - 1 - i : i)];
+              if (c !== tr) M.fb[yy * M.W + xx] = c;
+            }
+          }
+        },
+        // touching("player", px, py, "coin", cx, cy): true when the two sprites' boxes overlap
+        touching: (a, ax, ay, b, bx, by) => {
+          const sa = M.sprites[sprIndex(a)], sb = M.sprites[sprIndex(b)];
+          return ax < bx + sb.w && bx < ax + sa.w && ay < by + sb.h && by < ay + sa.h;
+        },
+        // sound (in the preview: through the computer's speakers)
+        beep: (note, ms = 150, vol = 50) => M.sndBeep(note, ms, vol),
+        tune: (notes, ms = 150, vol = 50) => M.sndTune(tostring(notes), ms, vol),
+        // maps from the map editor
+        load_maps: (lst) => {
+          for (let i = 1; ; i++) {
+            const m = lst.get(i); if (m === undefined) break;
+            const hex = m.get('cells'), cells = new Uint8Array(hex.length / 2);
+            for (let k = 0; k < cells.length; k++) cells[k] = parseInt(hex.substr(k * 2, 2), 16);
+            M.maps.set(m.get('name'), { w: m.get('w'), h: m.get('h'), t: m.get('t'), cells });
+          }
+        },
+        map_: (name, x = 0, y = 0) => {
+          const m = M.maps.get(name); if (!m) err('unknown map ' + tostring(name));
+          x = F(x); y = F(y);
+          const c0 = Math.max(0, F((M.cx - x) / m.t)), c1 = Math.min(m.w, F((M.cx - x + M.W) / m.t) + 1);
+          const r0 = Math.max(0, F((M.cy - y) / m.t)), r1 = Math.min(m.h, F((M.cy - y + M.H) / m.t) + 1);
+          for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) {
+            const v = m.cells[r * m.w + c]; if (v) api.spr(v - 1, x + c * m.t, y + r * m.t);
+          }
+        },
+        tile_at: (name, px, py) => {
+          const m = M.maps.get(name); if (!m) err('unknown map ' + tostring(name));
+          const c = F(px / m.t), r = F(py / m.t);
+          if (c < 0 || r < 0 || c >= m.w || r >= m.h) return undefined;
+          const v = m.cells[r * m.w + c];
+          return v ? M.sprites[v - 1].name : undefined;
+        },
+        set_tile: (name, px, py, s) => {
+          const m = M.maps.get(name); if (!m) err('unknown map ' + tostring(name));
+          const c = F(px / m.t), r = F(py / m.t);
+          if (c >= 0 && r >= 0 && c < m.w && r < m.h) m.cells[r * m.w + c] = (s === undefined || s === null || s === false) ? 0 : sprIndex(s) + 1;
+        },
+        sprsize: (n) => { const s = M.sprites[sprIndex(n)]; return [s.w, s.h]; },
+        sprframes: (n) => M.sprites[sprIndex(n)].frames.length,
+        btn: (i) => i === undefined ? M.bnow : ((M.bnow >> bi(i)) & 1) === 1,
+        btnp: (i) => { const m = 1 << bi(i); return (M.bnow & m) !== 0 && (M.bprev & m) === 0; },
+        button: (i) => api.btn(i),
+        button_pressed: (i) => api.btnp(i),
+        draw_mouse: (c) => {                 // the arrow pointer (same shape as on the Pico)
+          const mx = Math.floor(M.mx), my = Math.floor(M.my);
+          for (let k = 0; k < 9; k++) M.fillRect(mx - 1, my + k - 1, k >= 7 ? 3 : Math.min(k, 5) + 3, 2, col(0));
+          for (let k = 0; k < 8; k++) M.fillRect(mx, my + k, k >= 6 ? 1 : Math.min(k, 4) + 1, 1, col(7));
+          M.px(mx, my, col(c === undefined ? 7 : c));
+        },
+        // (M.mused: the game has asked about the mouse - the editor shows that under the preview)
+        mouse_x: () => { M.mused = true; return M.mx; },
+        mouse_y: () => { M.mused = true; return M.my; },
+        mouse_button: (b) => { M.mused = true; return ((M.mnow >> mbi(b)) & 1) === 1; },
+        mouse_pressed: (b) => { M.mused = true; const m = 1 << mbi(b); return (M.mnow & m) !== 0 && (M.mprev & m) === 0; },
+        mouse_wheel: () => { M.mused = true; return M.mwheel; },
+        rnd: (n = 1) => {
+          if (n instanceof Map) { const k = L_len(n); return k ? n.get(Math.floor(rand() * k) + 1) : undefined; }
+          return rand() * n;
+        },
+        irnd,
+        flr: Math.floor, ceil: Math.ceil, abs_: Math.abs, min_: Math.min, max_: Math.max,
+        mid: (a, b, c) => Math.max(Math.min(a, b), Math.min(Math.max(a, b), c)),
+        sqrt: Math.sqrt, sin: Math.sin, cos: Math.cos, atan2: Math.atan2,
+        sgn: (v) => v > 0 ? 1 : v < 0 ? -1 : 0,
+        clamp: (v, lo, hi) => v < lo ? lo : v > hi ? hi : v,
+        dist: (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1),
+        // lerp(a, b, t): a fraction t of the way from a to b.  z = lerp(z, target, 0.1) each frame = smooth glide
+        lerp: (a, b, t) => a + (b - a) * t,
+        // near(a, b, range): true when a is within range of b (what  a +/- range b  turns into)
+        near: (a, b, r) => Math.abs(a - b) <= r,
+        // move_towards(x, y, tx, ty, speed) -> new x, new y   /   move_towards(v, target, speed) -> new v
+        move_towards: (x, y, tx, ty, speed) => {
+          if (ty === undefined) { const step = Math.abs(tx); return Math.abs(y - x) <= step ? y : y > x ? x + step : x - step; }
+          const dx = tx - x, dy = ty - y, d = Math.hypot(dx, dy);
+          if (d <= speed || d === 0) return [tx, ty];
+          return [x + dx / d * speed, y + dy / d * speed];
+        },
+        collide: (ax, ay, aw, ah, bx, by, bw, bh) => ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah,
+        time: () => (performance.now() - M.t0) / 1000,
+        log: (...a) => M.log(a.map(tostring).join(' ')),
+        tostring,
+        tonumber: (v, base) => {
+          if (typeof v === 'number') return v;
+          if (typeof v !== 'string') return undefined;
+          const s = v.trim();
+          if (base !== undefined) { const n = parseInt(s, base); return Number.isNaN(n) ? undefined : n; }
+          if (/^-?0[xX][0-9a-fA-F]+$/.test(s)) return parseInt(s, 16);
+          if (/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(s)) return parseFloat(s);
+          return undefined;
+        },
+        type_: typeOf,
+        pairs: (t) => RT.L_pairs(t),
+        ipairs: (t) => [...RT.L_ipairs(t)],
+        setmetatable: (t, mt) => { if (mt === undefined) t.delete(MTK); else t.set(MTK, mt); return t; },
+        getmetatable: (t) => t instanceof Map ? t.get(MTK) : undefined,
+        unpack,
+        error: (m = 'error') => err(tostring(m)),
+        assert_: (v, m = 'assertion failed!') => { if (v === undefined || v === false || v === null) err(tostring(m)); return v; },
+        pcall: (f, ...a) => {
+          try { const r = f(...a); return Array.isArray(r) ? [true, ...r] : [true, r]; }
+          catch (e) { if (e instanceof RangeError) return [false, 'stack overflow']; return [false, e.message]; }
+        },
+        math: RT.math, string: RT.string, table: RT.table,
+        machine: new Map(),
+        screen_width: M.W, screen_height: M.H,
+        pin_write: (n, v) => M.once('pw' + n, '(preview) pin ' + n + ' set ' + (v !== undefined && v !== false ? 'on' : 'off') + ' - this happens on the Pico'),
+        pin_read: () => false,
+        analog_read: () => 0,
+      };
+      // screen.* - microStudio-style names for the same drawing calls (top-left origin, palette colours)
+      Object.assign(api, {
+        screen_clear: (c = 0) => api.cls(c),
+        screen_drawSprite: (n, x, y) => api.spr(n, x, y),
+        screen_drawText: (s, x, y, size, c) => api.print_(s, x, y, c),
+        screen_fillRect: (x, y, w, h, c) => api.rectfill(x, y, w, h, c),
+        screen_drawRect: (x, y, w, h, c) => api.rect(x, y, w, h, c),
+        screen_fillRound: (x, y, w, h, c) => api.circfill(x, y, w / 2, c),
+        screen_drawRound: (x, y, w, h, c) => api.circ(x, y, w / 2, c),
+        screen_drawLine: (x0, y0, x1, y1, c) => api.line(x0, y0, x1, y1, c),
+        screen_setPixel: (x, y, c) => api.pset(x, y, c),
+      });
+      api.screen = new Map(Object.entries(api).filter(([k]) => k.startsWith('screen_')).map(([k, v]) => [k.slice(7), v]));
+      return api;
+    }
+    poll() {
+      if (this.snd.end || this.snd.q.length) this.sndTick();
+      this.bprev = this.bnow; this.bnow = this.keys;
+      this.mprev = this.mnow; this.mnow = this.mkeys | this.mclick; this.mclick = 0;
+      this.mwheel = this.macc; this.macc = 0;
+    }
+    // ---- sound in the preview (Web Audio, square wave like a buzzer); same timing rules as the Pico
+    noteHz(n) {
+      if (typeof n === 'number') return n;
+      n = String(n).trim();
+      if (!n || 'Rr-'.includes(n[0])) return 0;
+      let s = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[n[0].toUpperCase()], i = 1;
+      if (s === undefined) return 0;
+      if (n[i] === '#' || n[i] === 'b') { s += n[i] === '#' ? 1 : -1; i++; }
+      const o = i < n.length ? parseInt(n.slice(i), 10) : 4;
+      return 440 * Math.pow(2, (12 * (o + 1) + s - 69) / 12);
+    }
+    sndOn(hz, vol) {
+      const S = this.snd;
+      try {
+        if (!S.ctx) {
+          S.ctx = new (window.AudioContext || window.webkitAudioContext)();
+          S.gain = S.ctx.createGain(); S.gain.gain.value = 0; S.gain.connect(S.ctx.destination);
+          S.osc = S.ctx.createOscillator(); S.osc.type = 'square'; S.osc.connect(S.gain); S.osc.start();
+        }
+        if (hz > 0) S.osc.frequency.setValueAtTime(hz, S.ctx.currentTime);
+        S.gain.gain.setValueAtTime(hz > 0 ? Math.max(0, Math.min(100, vol)) / 100 * 0.12 : 0, S.ctx.currentTime);
+      } catch (e) { }
+    }
+    sndBeep(note, ms, vol) {
+      const S = this.snd; S.q = [];
+      if (note === undefined || note === null || note === false) { this.sndOn(0, 0); S.end = 0; return; }
+      this.sndOn(this.noteHz(note), vol); S.end = performance.now() + Math.max(1, ms);
+    }
+    sndTune(notes, ms, vol) { const S = this.snd; S.q = notes.split(/\s+/).filter(Boolean).map(t => [t, ms, vol]); S.end = 0; this.sndTick(); }
+    sndTick() {
+      const S = this.snd;
+      if (S.end && performance.now() >= S.end) { S.end = 0; if (!S.q.length) this.sndOn(0, 0); }
+      if (!S.end && S.q.length) {
+        let [t, ms, vol] = S.q.shift(), k = 1;
+        if (t.includes(':')) { const p = t.split(':'); t = p[0]; k = parseFloat(p[1]) || 1; }
+        this.sndOn(this.noteHz(t), vol); S.end = performance.now() + Math.max(1, ms * k);
+      }
+    }
+    silence() { const S = this.snd; S.q = []; S.end = 0; if (S.ctx) { try { S.ctx.close(); } catch (e) { } } S.ctx = null; }
+    // called by the editor with the pointer position in game pixels
+    mouseMove(x, y) {
+      this.mx = Math.max(0, Math.min(this.W - 1, Math.floor(x)));
+      this.my = Math.max(0, Math.min(this.H - 1, Math.floor(y)));
+    }
+    once(key, msg) { if (!this.told.has(key)) { this.told.add(key); this.log(msg); } }
+    mget(k) {
+      if (k === 'temperature') return 24.5;
+      if (k === 'free_memory') return 150;
+      if (k === 'board') return 'preview';
+      if (k === 'restart') return () => this.once('restart', '(preview) machine.restart() restarts the Pico');
+      if (k in this.hw) return this.hw[k];
+      err('machine.' + k + " doesn't exist");
+    }
+    mset(k, v) {
+      const on = v !== undefined && v !== null && v !== false;
+      if (k === 'clock_speed') { this.hw.clock_speed = Math.trunc(v); this.once('clk' + v, '(preview) clock speed set to ' + Math.trunc(v) + ' MHz - this happens on the Pico'); }
+      else if (k === 'led') { this.hw.led = on; this.onHw('led', on); }
+      else if (k === 'backlight') { this.hw.backlight = Math.max(0, Math.min(100, Math.trunc(v))); this.onHw('backlight', this.hw.backlight); }
+      else err('machine.' + k + " can't be changed");
+    }
+  }
+
+  function compileGame(jsCode) {
+    const keys = Object.keys(RT).filter(k => !['math', 'string', 'table'].includes(k));
+    const header = '"use strict";\nconst {' + keys.join(', ') + '} = RT;\n';
+    // eslint-disable-next-line no-new-func
+    return new Function('API', 'RT', header + jsCode);
+  }
+
+  global.PicoRuntimeJS = { RT, Machine, compileGame, tostring, LuaRuntimeError };
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiLua</title>
+<link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
+<link rel="stylesheet" href="css/style.css?v=67">
+</head>
+<body>
+<div class="menubar" id="menubar">
+  <span class="mtitle" data-menu="file">File</span>
+  <span class="mtitle" data-menu="edit">Edit</span>
+  <span class="mtitle" data-menu="resources">Resources</span>
+  <span class="mtitle" data-menu="run">Run</span>
+  <span class="mtitle" data-menu="help">Help</span>
+</div>
+<header class="topbar">
+  <div class="brand"><img src="assets/logo-wordmark.svg" alt="PiLua" class="brandlogo"></div>
+  <input id="projName" class="projname" spellcheck="false" title="Project name">
+  <div class="spacer"></div>
+  <button id="btnNew" title="New project">New</button>
+  <button id="btnOpen" title="Open a .pilua.json project">Open</button>
+  <button id="btnSave" title="Download the project file">Save</button>
+  <span class="sep"></span>
+  <button id="btnRun" class="primary" title="Run in the editor (F5)"><i class="ico" data-i="play"></i> Run</button>
+  <button id="btnStop" title="Stop the preview"><i class="ico" data-i="stop"></i> Stop</button>
+  <span class="sep"></span>
+  <button id="btnZip" title="Download main.py, game.py, pge.py and sprites.bin as a zip">Export ZIP</button>
+  <button id="btnUpload" class="accent" title="Convert to MicroPython and upload over USB"><i class="ico" data-i="up"></i> Upload to Pico</button>
+  <span class="sep"></span>
+  <span id="mpPlayers" class="mpplayers"></span>
+  <button id="btnMulti" title="Code together with friends on other computers"><i class="ico" data-i="users"></i> Multiplayer</button>
+  <input type="file" id="fileOpen" accept=".json" hidden>
+</header>
+
+<div class="layout">
+  <nav class="sidebar" id="tree">
+    <div class="treehead">Resources</div>
+    <div class="folder" data-folder="sprites"><span class="tw"></span><i class="ico" data-i="folder"></i>Sprites<button class="mini" id="addSprite" title="Create sprite">+</button></div>
+    <ul id="spriteList" class="reslist"></ul>
+    <div class="folder" data-folder="scripts"><span class="tw"></span><i class="ico" data-i="folder"></i>Scripts<button class="mini" id="addScript" title="Create script">+</button></div>
+    <ul id="scriptList" class="reslist"></ul>
+    <div class="folder" data-folder="maps"><span class="tw"></span><i class="ico" data-i="folder"></i>Maps<button class="mini" id="addMap" title="Create map">+</button></div>
+    <ul id="mapList" class="reslist"></ul>
+  </nav>
+
+  <main class="main">
+    <div class="tabstrip" id="tabstrip"></div>
+    <!-- Start page -->
+    <section id="view-empty" class="view"></section>
+
+    <!-- Sprite editor -->
+    <section id="view-sprite" class="view">
+      <div class="toolbar">
+        <label>Name <input id="sprName" class="w140" spellcheck="false"></label>
+        <label>Size
+          <input id="sprW" type="number" min="1" max="64" class="w50" title="Width in pixels (adds/cuts space on the right)">
+          &times;
+          <input id="sprH" type="number" min="1" max="64" class="w50" title="Height in pixels (adds/cuts space at the bottom)">
+        </label>
+        <button id="sprHalf" title="Shrink the drawing to half size">&frac12;</button>
+        <button id="sprDouble" title="Scale the drawing up to double size">2&times;</button>
+        <span class="sep"></span>
+        <div class="tools" id="tools">
+          <button data-tool="select" title="Select (S): drag a box, drag inside it to move, drag the white squares to resize. Ctrl+C / Ctrl+X / Ctrl+V, Del to clear, Enter to drop"><i class="ico" data-i="select"></i> Select</button>
+          <button data-tool="pen" class="on" title="Pencil (B)"><i class="ico" data-i="pen"></i> Pen</button>
+          <button data-tool="erase" title="Eraser - paints the transparent colour (E)"><i class="ico" data-i="erase"></i> Eraser</button>
+          <button data-tool="fill" title="Flood fill (F)"><i class="ico" data-i="fill"></i> Fill</button>
+          <button data-tool="pick" title="Colour picker (I)"><i class="ico" data-i="pick"></i> Picker</button>
+        </div>
+        <span class="sep"></span>
+        <button id="sprFlipH" title="Flip horizontally">Flip H</button>
+        <button id="sprFlipV" title="Flip vertically">Flip V</button>
+        <button id="sprShiftL" title="Nudge left">&#9664;</button>
+        <button id="sprShiftR" title="Nudge right">&#9654;</button>
+        <button id="sprShiftU" title="Nudge up">&#9650;</button>
+        <button id="sprShiftD" title="Nudge down">&#9660;</button>
+        <button id="sprClear" title="Clear">Clear</button>
+        <span class="sep"></span>
+        <button id="sprDup">Duplicate</button>
+        <button id="sprDel" class="danger">Delete</button>
+      </div>
+      <div class="sprite-area">
+        <div class="canvas-wrap"><canvas id="sprCanvas" width="512" height="512"></canvas></div>
+        <div class="sprite-side">
+          <div class="panel">
+            <div class="ptitle">Palette <span class="hint">dbl-click a colour to change it</span></div>
+            <div id="palette" class="palette"></div>
+            <div class="row small">Transparent colour in sprites:
+              <select id="transparentIdx"></select>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="ptitle">Frames <span class="hint" id="frameInfo"></span></div>
+            <div id="frameStrip" class="framestrip"></div>
+            <div class="row frbtns">
+              <button id="frAdd" title="Add an empty frame after this one">+ New</button>
+              <button id="frCopy" title="Add a copy of this frame after it">Copy</button>
+              <button id="frLeft" title="Move this frame earlier">&#9664;</button>
+              <button id="frRight" title="Move this frame later">&#9654;</button>
+              <button id="frDel" class="danger" title="Delete this frame">Delete</button>
+            </div>
+            <div class="row small">
+              <label title="Animation speed in frames per second">Speed <input id="frFps" type="number" min="1" max="60" class="w50"> fps</label>
+              <label title="Show the previous frame faintly while you draw"><input type="checkbox" id="frOnion"> Onion skin</label>
+            </div>
+            <div class="small muted" style="margin-top:6px">Press <b>,</b> and <b>.</b> to step through frames</div>
+          </div>
+          <div class="panel">
+            <div class="ptitle">Preview <button class="mini" id="frPlay" title="Play the animation in the preview">&#9654; Play</button></div>
+            <div class="sprprev"><canvas id="sprPrev1"></canvas><canvas id="sprPrev4"></canvas></div>
+            <div class="small muted">Use in Lua: <code id="sprUsage"></code></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Script editor -->
+    <!-- Map editor -->
+    <section id="view-map" class="view">
+      <div class="toolbar">
+        <label>Name <input id="mapName" class="w140" spellcheck="false"></label>
+        <label>Size <input id="mapW" type="number" min="1" max="250" class="w50" title="Width in tiles"> &times; <input id="mapH" type="number" min="1" max="250" class="w50" title="Height in tiles"> tiles</label>
+        <label>Tile <select id="mapTile"><option value="8">8 px</option><option value="16">16 px</option></select></label>
+        <span class="sep"></span>
+        <div class="tools" id="mapTools">
+          <button data-mt="paint" class="on" title="Paint with the chosen sprite (left click)"><i class="ico" data-i="pen"></i> Paint</button>
+          <button data-mt="erase" title="Erase (or right click)"><i class="ico" data-i="erase"></i> Erase</button>
+          <button data-mt="fill" title="Fill an area"><i class="ico" data-i="fill"></i> Fill</button>
+        </div>
+        <span class="sep"></span>
+        <label class="small" title="Show the grid lines"><input type="checkbox" id="mapGrid" checked> Grid</label>
+        <div class="spacer"></div>
+        <button id="mapDel" class="danger">Delete</button>
+      </div>
+      <div class="map-area">
+        <div class="map-wrap" id="mapWrap"><canvas id="mapCanvas"></canvas></div>
+        <div class="map-side">
+          <div class="panel">
+            <div class="ptitle">Tiles <span class="hint">pick a sprite to paint with</span></div>
+            <div id="mapTiles" class="maptiles"></div>
+          </div>
+          <div class="panel small">
+            <div class="ptitle">Use it in Lua</div>
+            <div class="muted">Left click paints, right click erases, Ctrl+Z undoes.</div>
+            <pre id="mapUsage" class="mapusage"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-script" class="view">
+      <div class="toolbar">
+        <label>Script <input id="scriptName" class="w140" spellcheck="false"></label>
+        <span class="small muted">runs in list order</span>
+        <div class="spacer"></div>
+        <button id="scriptUp" title="Move up">&#9650;</button>
+        <button id="scriptDown" title="Move down">&#9660;</button>
+        <button id="scriptDel" class="danger">Delete</button>
+      </div>
+      <div id="codeHost" class="codehost"></div>
+    </section>
+
+    <!-- Hardware -->
+    <section id="view-hardware" class="view scroll">
+      <div class="form" id="hwForm"></div>
+    </section>
+
+    <!-- Python -->
+    <section id="view-python" class="view">
+      <div class="toolbar">
+        <div class="tabs" id="pyTabs">
+          <button data-file="main.py" class="on">main.py</button>
+          <button data-file="pge.py">pge.py</button>
+        </div>
+        <div class="spacer"></div>
+        <span class="small muted">what actually goes on the pico</span>
+      </div>
+      <div id="pyHost" class="codehost"></div>
+    </section>
+
+    <!-- Help -->
+    <section id="view-help" class="view scroll"><div class="help" id="helpBody"></div></section>
+  </main>
+
+  <aside class="right">
+    <div class="ptitle">Game preview <span id="fpsLabel" class="hint"></span><span id="ledDot" class="leddot" title="Pico LED (machine.led)"></span>
+      <span class="zoomctl" title="Zoom the preview (or Ctrl + mouse wheel over it, double-click for 2x)"><button class="mini" id="zoomOut">&minus;</button><span id="zoomLabel">100%</span><button class="mini" id="zoomIn">+</button></span></div>
+    <div class="screen-wrap"><div id="lcd" class="lcd"><canvas id="screen"></canvas></div></div>
+    <div id="mouseInfo" class="mouseinfo" title="What your game gets from the mouse (your PC mouse over the preview)">
+      <span class="mlabel">Mouse</span><span id="miPos">-</span>
+      <span class="mbtn" id="miL">L</span><span class="mbtn" id="miR">R</span><span class="mbtn" id="miM">M</span>
+      <span id="miWheel" class="mwheel">wheel 0</span><span id="miUsed" class="mused"></span>
+    </div>
+    <div class="ptitle">Console <button class="mini" id="clearConsole" title="Clear">&times;</button></div>
+    <pre id="console" class="console"></pre>
+    <div class="ptitle">Pico (USB)</div>
+    <div class="row">
+      <button id="btnConnect">Connect</button>
+      <button id="btnPicoStop" title="Send Ctrl-C to the Pico">Stop Pico</button>
+      <span id="serialState" class="small muted">not connected</span>
+    </div>
+    <div class="ptitle">Files on the Pico <button class="mini" id="picoRefresh" title="Read the file list again (stops the game for a moment)">&#8635;</button></div>
+    <ul id="picoFiles" class="picofiles"><li class="muted">connect to see the files</li></ul>
+  </aside>
+
+  <div id="mpModal" class="modal" hidden>
+    <div class="modalbox mpbox">
+      <div class="toolbar"><b>Multiplayer coding</b><span class="small muted">edit the same project together, live</span><div class="spacer"></div><button id="mpClose">Close</button></div>
+      <div class="mpbody">
+        <label class="field"><span>Your name</span><input id="mpName" maxlength="16" spellcheck="false"></label>
+        <div id="mpStart" class="mpstep">
+          <div class="mpchoices">
+            <button id="mpHost" class="accent">Host: invite friends</button>
+            <button id="mpJoin">Join a friend</button>
+          </div>
+          <div class="small muted">The host's project is the one everyone works on. Joining puts the host's project in your PiLua
+            (yours is kept as a backup: File &rarr; Restore backup... or just Open your saved file again).</div>
+        </div>
+        <div id="mpHostStep" class="mpstep" hidden>
+          <div class="mplabel">1. Send this invite code to your friend (Discord, chat...)</div>
+          <div class="row"><textarea id="mpInvite" readonly rows="3"></textarea><button id="mpCopyInvite">Copy</button></div>
+          <div class="mplabel">2. Paste the answer code they send back</div>
+          <div class="row"><textarea id="mpAnswerIn" rows="3" placeholder="PILUA-..."></textarea><button id="mpConnect" class="accent">Connect</button></div>
+        </div>
+        <div id="mpJoinStep" class="mpstep" hidden>
+          <div class="mplabel">1. Paste the invite code the host sent you</div>
+          <div class="row"><textarea id="mpInviteIn" rows="3" placeholder="PILUA-..."></textarea><button id="mpJoinGo" class="accent">Join</button></div>
+          <div id="mpAnswerBox" hidden>
+            <div class="mplabel">2. Send this answer code back to the host</div>
+            <div class="row"><textarea id="mpAnswer" readonly rows="3"></textarea><button id="mpCopyAnswer">Copy</button></div>
+            <div class="small muted">Then wait for the host to paste it in...</div>
+          </div>
+        </div>
+        <div id="mpLive" class="mpstep" hidden>
+          <div class="mplabel">In this session</div>
+          <ul id="mpList" class="mplist"></ul>
+          <div class="row"><button id="mpMore">Invite another friend</button><div class="spacer"></div><button id="mpLeave" class="danger">Leave</button></div>
+          <div class="small muted">Everyone can edit scripts and sprites at the same time; you see each other's cursors in the code.
+            Run (F5) only runs the game on your own computer.</div>
+        </div>
+        <div id="mpStatus" class="small"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="fileModal" class="modal" hidden>
+    <div class="modalbox">
+      <div class="toolbar">
+        <b id="fmName"></b><span id="fmInfo" class="small muted"></span>
+        <div class="spacer"></div>
+        <button id="fmDownload" title="Save this file on your computer">Download</button>
+        <button id="fmDelete" class="danger" title="Delete this file from the Pico">Delete</button>
+        <button id="fmClose">Close</button>
+      </div>
+      <div id="fmHost" class="codehost"></div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+<div id="ctxmenu" class="ctxmenu"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/lua/lua.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
+<script src="js/icons.js?v=67"></script>
+<script src="js/lua_parser.js?v=67"></script>
+<script src="js/transpiler.js?v=67"></script>
+<script src="js/font.js?v=67"></script>
+<script src="js/runtime_js.js?v=67"></script>
+<script src="js/runtime_py.js?v=67"></script>
+<script src="js/export.js?v=67"></script>
+<script src="js/sample.js?v=67"></script>
+<script src="js/examples.js?v=67"></script>
+<script src="js/hints.js?v=67"></script>
+<script src="js/multiplayer.js?v=67"></script>
+<script src="js/app.js?v=67"></script>
+</body>
+</html>

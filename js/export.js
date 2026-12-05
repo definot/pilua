@@ -1,0 +1,664 @@
+// PiLua - hardware presets, export (main.py / pge.py / sprites.bin / zip) and Web Serial upload.
+(function (global) {
+  'use strict';
+
+  // Screen presets. All are landscape (rotation 1). Offsets are for that rotation.
+  const WIRE = { spi: 1, sck: 10, mosi: 11, cs: 9, dc: 8, rst: 12, bl: 13 };              // default / Waveshare Pico-LCD wiring
+  const PIMORONI = { spi: 0, sck: 18, mosi: 19, cs: 17, dc: 16, rst: null, bl: 20 };      // Pimoroni Pico Display packs
+  const BTN = { left: 2, right: 3, up: 4, down: 5, a: 6, b: 7, x: null, y: null };        // suggested wiring for loose buttons
+  const P = (group, label, driver, width, height, offx, offy, invert, bgr, baud, wiring, buttons) =>
+    Object.assign({ group, label, driver, width, height, rotation: 1, offx, offy, invert, bgr, baud, buttons }, wiring);
+  const DISPLAY_PRESETS = {
+    // loose screen modules, by size
+    'st7735-0.96': P('Screen modules', '0.96" ST7735 160x80', 'st7735', 160, 80, 1, 26, true, true, 20000000, WIRE, BTN),
+    'st7789-1.14': P('Screen modules', '1.14" ST7789 240x135', 'st7789', 240, 135, 40, 53, true, false, 24000000, WIRE, BTN),
+    'st7789-240x240': P('Screen modules', '1.3" / 1.54" ST7789 240x240', 'st7789', 240, 240, 0, 0, true, false, 24000000, WIRE, BTN),
+    'st7735-1.44': P('Screen modules', '1.44" ST7735 128x128', 'st7735', 128, 128, 3, 2, false, true, 20000000, WIRE, BTN),
+    'st7789-1.47': P('Screen modules', '1.47" ST7789 320x172', 'st7789', 320, 172, 0, 34, true, false, 24000000, WIRE, BTN),
+    'st7789-1.69': P('Screen modules', '1.69" ST7789 280x240', 'st7789', 280, 240, 20, 0, true, false, 24000000, WIRE, BTN),
+    'st7735-160x128': P('Screen modules', '1.8" ST7735 160x128', 'st7735', 160, 128, 0, 0, false, true, 20000000, WIRE, BTN),
+    'st7789-1.9-spi0': P('Screen modules', '1.9" ST7789 320x170 wired to GP16-21 (SPI0)', 'st7789', 320, 170, 0, 35, true, false, 62500000,
+      { spi: 0, sck: 18, mosi: 19, cs: 17, dc: 16, rst: 20, bl: 21 }, BTN),
+    'st7789-1.9': P('Screen modules', '1.9" ST7789 320x170', 'st7789', 320, 170, 0, 35, true, false, 62500000, WIRE, BTN),
+    'st7789-320x240': P('Screen modules', '2.0" ST7789 320x240', 'st7789', 320, 240, 0, 0, true, false, 24000000, WIRE, BTN),
+    'ili9341-320x240': P('Screen modules', '2.4" / 2.8" / 3.2" ILI9341 320x240', 'ili9341', 320, 240, 0, 0, false, true, 24000000, WIRE, BTN),
+    // Pico add-on boards with buttons built in
+    'waveshare-1.14': P('Pico add-on boards', 'Waveshare Pico-LCD-1.14 (240x135)', 'st7789', 240, 135, 40, 53, true, false, 62500000, WIRE,
+      { left: 16, right: 20, up: 2, down: 18, a: 15, b: 17, x: 3, y: null }),
+    'waveshare-1.3': P('Pico add-on boards', 'Waveshare Pico-LCD-1.3 (240x240)', 'st7789', 240, 240, 0, 0, true, false, 62500000, WIRE,
+      { left: 16, right: 20, up: 2, down: 18, a: 15, b: 17, x: 19, y: 21 }),
+    'waveshare-1.44': P('Pico add-on boards', 'Waveshare Pico-LCD-1.44 (128x128)', 'st7735', 128, 128, 3, 2, false, true, 20000000, WIRE,
+      { left: null, right: null, up: null, down: null, a: 15, b: 17, x: 2, y: 3 }),
+    'waveshare-1.8': P('Pico add-on boards', 'Waveshare Pico-LCD-1.8 (160x128)', 'st7735', 160, 128, 0, 0, false, true, 20000000, WIRE, BTN),
+    'waveshare-2': P('Pico add-on boards', 'Waveshare Pico-LCD-2 (320x240)', 'st7789', 320, 240, 0, 0, true, false, 62500000, WIRE,
+      { left: null, right: null, up: null, down: null, a: 15, b: 17, x: 2, y: 3 }),
+    'pimoroni-display': P('Pico add-on boards', 'Pimoroni Pico Display Pack (240x135)', 'st7789', 240, 135, 40, 53, true, false, 62500000, PIMORONI,
+      { left: null, right: null, up: null, down: null, a: 12, b: 13, x: 14, y: 15 }),
+    'pimoroni-display2': P('Pico add-on boards', 'Pimoroni Pico Display Pack 2.0 / 2.8 (320x240)', 'st7789', 320, 240, 0, 0, true, false, 62500000, PIMORONI,
+      { left: null, right: null, up: null, down: null, a: 12, b: 13, x: 14, y: 15 }),
+  };
+
+  const BOARDS = {
+    pico: { label: 'Raspberry Pi Pico / Pico W (RP2040, 264 KB RAM)', heapKB: 180, maxFreq: 133000000, ocFreq: 200000000, family: 'rp2' },
+    pico2: { label: 'Raspberry Pi Pico 2 / Pico 2 W (RP2350, 520 KB RAM)', heapKB: 420, maxFreq: 150000000, ocFreq: 250000000, family: 'rp2' },
+    // ESP32 boards run the very same MicroPython engine (pge.py), only the pins differ
+    esp32: { label: 'ESP32 (ESP32-WROOM / DevKit, about 110 KB free)', heapKB: 110, maxFreq: 240000000, family: 'esp32',
+      wiring: { spi: 2, sck: 18, mosi: 23, cs: 5, dc: 16, rst: 17, bl: 4 },
+      buttons: { left: 32, right: 33, up: 25, down: 26, a: 27, b: 14, x: null, y: null } },
+    esp32s3: { label: 'ESP32-S3 (DevKit, 512 KB RAM)', heapKB: 250, maxFreq: 240000000, family: 'esp32',
+      wiring: { spi: 2, sck: 12, mosi: 11, cs: 10, dc: 9, rst: 8, bl: 7 },
+      buttons: { left: 4, right: 5, up: 6, down: 15, a: 16, b: 17, x: null, y: null } },
+  };
+  const isEsp32 = (board) => (BOARDS[board] || {}).family === 'esp32';
+  // the Pico's default wiring, used when switching back from an ESP32
+  const PICO_DEFAULTS = { wiring: WIRE, buttons: BTN };
+
+  function hex565(h) {
+    const r = parseInt(h.slice(1, 3), 16), g = parseInt(h.slice(3, 5), 16), b = parseInt(h.slice(5, 7), 16);
+    return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+  }
+
+  function pyLit(v) {
+    if (v === null || v === undefined) return 'None';
+    if (v === true) return 'True';
+    if (v === false) return 'False';
+    if (typeof v === 'number') return String(v);
+    if (typeof v === 'string') return "'" + v.replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+    if (Array.isArray(v)) return '[' + v.map(pyLit).join(', ') + ']';
+    return '{' + Object.entries(v).map(([k, x]) => pyLit(k) + ': ' + pyLit(x)).join(', ') + '}';
+  }
+
+  // '' (no mouse), 'usb' (wired to this board, needs the PiLua mouse firmware) or 'bridge' (second board over UART)
+  function mouseMode(hw) {
+    if (hw.mouse === 'usb' || hw.mouse === 'bridge') return hw.mouse;
+    if (hw.mouse === undefined && hw.mouse_rx != null) return 'bridge'; // projects saved before the mouse setting existed
+    return '';
+  }
+
+  function hwConfig(project) {
+    const hw = project.hardware;
+    const cfg = {
+      driver: hw.driver, width: hw.width, height: hw.height, rotation: hw.rotation, offx: hw.offx, offy: hw.offy,
+      invert: hw.invert, bgr: hw.bgr, spi: hw.spi, sck: hw.sck, mosi: hw.mosi, cs: hw.cs, dc: hw.dc,
+      rst: hw.rst, bl: hw.bl, baud: hw.baud, buttons: hw.buttons,
+      mouse_dp: mouseMode(hw) === 'usb' ? (hw.mouse_dp ?? 26) : null,
+      mouse_rx: mouseMode(hw) === 'bridge' ? (hw.mouse_rx ?? 1) : null,
+      buzzer: hw.buzzer ?? null,
+      game_w: project.game.w, game_h: project.game.h, scale: project.game.scale || 1, fps: project.game.fps, border: project.game.border,
+      palette: project.palette.map(hex565), transparent: project.transparent, sprites: 'sprites.bin',
+    };
+    return cfg;
+  }
+
+  // ---------- the game menu ----------
+  // Every game lives in its own folder on the Pico: /games/<name>/ (cfg.py, game*.py, sprites.bin,
+  // and its own save.json). main.py is a launcher: at power-up it shows menu.py, a list of all the
+  // games; the one you click is written to /launch.txt and the Pico restarts straight into it, so the
+  // game gets ALL the memory. In a game, hold both mouse buttons (or BOOTSEL) to come back.
+  function gameSlug(project) {
+    const s = String(project.name || 'game').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24);
+    return s || 'game';
+  }
+
+  // games/<name>/cfg.py: the screen / mouse / game settings and the title shown in the menu
+  function buildCfgPy(project) {
+    return [
+      '# settings for this game (made by PiLua, do not edit). Read by main.py.',
+      'TITLE = ' + pyLit(String(project.name || 'game').replace(/[\r\n]/g, ' ').slice(0, 40)),
+      'CFG = ' + pyLit(hwConfig(project)),
+      '',
+    ].join('\n');
+  }
+
+  // main.py is the same for every game. It reads the settings and takes the two big screen buffers
+  // FIRST (while the memory is still in one piece), and only then reads in the engine and the game.
+  function buildMainPy() {
+    return [
+      '# main.py - PiLua game launcher (made by PiLua, do not edit).',
+      '# Power up -> the game menu (menu.py) lists every game in /games. The game you click is',
+      '# written to /launch.txt and the Pico restarts straight into it, so it gets all the memory.',
+      '# In a game, hold both mouse buttons (or BOOTSEL) for a moment to come back to the menu.',
+      'import gc, os',
+      '',
+      '',
+      'def _games():',
+      '    out = []',
+      '    try:',
+      "        for n in sorted(os.listdir('/games')):",
+      '            try:',
+      "                os.stat('/games/' + n + '/cfg.py')",
+      '                out.append(n)',
+      '            except OSError:',
+      '                pass',
+      '    except OSError:',
+      '        pass',
+      '    return out',
+      '',
+      '',
+      'def _cfg(n):',
+      '    d = {}',
+      "    with open('/games/' + n + '/cfg.py') as f:",
+      '        exec(f.read(), d)',
+      "    return d['CFG']",
+      '',
+      '',
+      '_list = _games()',
+      '_pick = None',
+      'try:',
+      "    with open('/launch.txt') as f:",
+      '        _pick = f.read().strip()',
+      "    os.remove('/launch.txt')     # the next power-up shows the menu again",
+      'except OSError:',
+      '    pass',
+      'if _pick not in _list:',
+      '    _pick = None',
+      'if _pick is None and not _list:',
+      "    print('PiLua: no games in /games yet - upload one from PiLua')",
+      '    raise SystemExit',
+      'if _pick:',
+      '    _c = _cfg(_pick)',
+      'else:                            # the menu: same screen, half its size, drawn 2x',
+      '    _c = _cfg(_list[0])',
+      "    _c['game_w'], _c['game_h'], _c['scale'], _c['fps'], _c['sprites'] = _c['width'] // 2, _c['height'] // 2, 2, 30, None",
+      'gc.collect()',
+      "_n = _c['game_w'] * _c['game_h'] * 2",
+      '_bufs = (bytearray(_n), bytearray(_n))',
+      'import pge',
+      'if _pick:',
+      "    os.chdir('/games/' + _pick)  # the game's own files (and its save.json) are in its folder",
+      'gc.collect()',
+      'pge.setup(_c, _bufs)',
+      'del _bufs, _c',
+      'gc.collect()',
+      'try:',
+      '    if _pick:',
+      '        del _list',
+      '        import game',
+      '    else:',
+      '        pge.GAMES = _list',
+      '        import menu',
+      'except KeyboardInterrupt:',
+      '    raise',
+      'except Exception as e:          # e.g. out of memory while the game loads: show it and log it',
+      '    pge._crash(e)',
+      '',
+    ].join('\n');
+  }
+
+  // menu.py: the list of games, picked with the mouse (scroll wheel when there are many)
+  function buildMenuPy() {
+    return [
+      '# menu.py - the PiLua game menu (made by PiLua, do not edit). Started by main.py.',
+      'import pge',
+      'from pge import *',
+      'import math as pymath           # (after the * import: pge has its own math and machine tables)',
+      'import machine as pymachine',
+      '',
+      'HYPE = (8, 9, 10, 11, 12, 14)',
+      'W, H = SCREEN_W, SCREEN_H',
+      'ROW = 13',
+      'SHOWN = max(1, (H - 30) // ROW)',
+      'games = []',
+      'stars = []',
+      'top = 0',
+      'pick = -1',
+      't_pick = 0.0',
+      '',
+      '',
+      'def hype(speed):',
+      '    return HYPE[int(time() * speed) % 6]',
+      '',
+      '',
+      'def _init():',
+      '    global stars',
+      '    for n in pge.GAMES:',
+      '        t = n',
+      '        try:',
+      '            d = {}',
+      "            with open('/games/' + n + '/cfg.py') as f:",
+      '                exec(f.read(), d)',
+      "            t = d.get('TITLE', n)",
+      '        except Exception:',
+      '            pass',
+      '        games.append((n, str(t).upper()))',
+      '    stars = [(irnd(0, W - 1), irnd(12, H - 1)) for _ in range(24)]',
+      '',
+      '',
+      'def row_y(i):',
+      '    return 22 + (i - top) * ROW',
+      '',
+      '',
+      'def hot_row():',
+      '    mx, my = mouse_x(), mouse_y()',
+      '    if mx < 8 or mx >= W - 8:',
+      '        return -1',
+      '    for i in range(top, min(len(games), top + SHOWN)):',
+      '        y = row_y(i)',
+      '        if y <= my < y + ROW - 2:',
+      '            return i',
+      '    return -1',
+      '',
+      '',
+      'def _update():',
+      '    global top, pick, t_pick',
+      '    if pick >= 0:',
+      '        if time() - t_pick > 0.6:',
+      "            with open('/launch.txt', 'w') as f:",
+      '                f.write(games[pick][0])',
+      '            neopixel()',
+      '            pymachine.reset()        # main.py starts the game after the restart',
+      '        neopixel(7 if int(time() * 16) % 2 else hype(20))',
+      '        return',
+      '    w = mouse_wheel()',
+      '    if w:',
+      '        top = clamp(top - w, 0, max(0, len(games) - SHOWN))',
+      "    if mouse_pressed('left'):",
+      '        i = hot_row()',
+      '        if i >= 0:',
+      '            pick = i',
+      '            t_pick = time()',
+      '    neopixel(hype(2))',
+      '',
+      '',
+      'def _draw():',
+      '    t = time()',
+      '    cls(1)',
+      '    for i in range(len(stars)):          # stars drifting past',
+      '        x, y = stars[i]',
+      '        pset(int(x - t * (6 + (i % 3) * 8)) % W, y, 6 if i % 3 == 2 else 5)',
+      "    s = 'PICO GAMES'",
+      '    x0 = (W - len(s) * 8) // 2',
+      '    for i in range(len(s)):',
+      '        x = x0 + i * 8',
+      '        y = 4 + int(pymath.sin(t * 6 + i * 0.7) * 2)',
+      '        print_(s[i], x + 1, y + 1, 0, 2)',
+      '        print_(s[i], x, y, HYPE[(i + int(t * 10)) % 6], 2)',
+      '    hot = hot_row() if pick < 0 else -1',
+      '    for i in range(top, min(len(games), top + SHOWN)):',
+      '        y = row_y(i)',
+      '        if i == pick:',
+      '            fill = 7 if int(t * 16) % 2 else hype(20)',
+      '        elif i == hot:',
+      '            fill = 2',
+      '        else:',
+      '            fill = 0',
+      '        rectfill(8, y, W - 16, ROW - 2, fill)',
+      '        rect(8, y, W - 16, ROW - 2, hype(8) if i == hot else 5)',
+      '        tc = 0 if fill == 7 else 7',
+      '        print_(str(i + 1), 12, y + 3, 10 if fill != 7 else 0)',
+      '        print_(games[i][1][:(W - 46) // 4], 22, y + 3, tc)',
+      '        if i == hot:',
+      "            print_('>', W - 16 + int(pymath.sin(t * 12) * 1.5), y + 3, hype(10))",
+      '    if not games:',
+      "        print_('NO GAMES YET', (W - 48) // 2, 40, 7)",
+      '    if top > 0:',
+      "        print_('^', W // 2 - 1, 16, hype(8))",
+      '    if top + SHOWN < len(games):',
+      "        print_('v', W // 2 - 1, row_y(top + SHOWN) - 1, hype(8))",
+      "    f = 'HOLD BOTH BUTTONS IN A GAME = MENU'",
+      '    print_(f, (W - len(f) * 4) // 2, H - 7, 5)',
+      '    if pick >= 0:                        # closing bars, then the restart',
+      '        h = int(min(1, (t - t_pick) / 0.6) * (H // 2 + 1))',
+      '        rectfill(0, 0, W, h, 0)',
+      '        rectfill(0, H - h, W, h, 0)',
+      '    draw_mouse(hype(8))                  # arrow cursor',
+      '',
+      '',
+      'pge.run(globals())',
+      '',
+    ].join('\n');
+  }
+
+  // The Pico needs a lot of memory just to read a big .py file in, so a big game is cut into parts
+  // (game_1.py, game_2.py ...) that game.py reads in one after another. Cuts are only made right
+  // before a top-level "def", so every part is complete Python on its own.
+  // Each part is read in as one piece of text, which needs that much memory in ONE block after the
+  // screen buffers are taken - so keep the parts small (a 10 KB part already failed on an RP2040).
+  const PART_SIZE = 3000;
+  // Maps from the map editor travel as one extra (hidden) Lua script that runs first:
+  // load_maps({ {name = "level1", w = 20, h = 11, t = 8, cells = "0003..."}, ... })
+  // Each cell is 2 hex digits: 0 = empty, otherwise the sprite's number + 1.
+  function mapsScript(project) {
+    const maps = (project.maps || []).filter(m => m && m.w > 0 && m.h > 0);
+    if (!maps.length) return null;
+    const idx = new Map(project.sprites.map((s, i) => [s.name, Math.min(255, i + 1)]));
+    const items = maps.map(m => {
+      let hex = '';
+      for (let i = 0; i < m.w * m.h; i++) { const v = m.cells[i] ? (idx.get(m.cells[i]) || 0) : 0; hex += (v < 16 ? '0' : '') + v.toString(16); }
+      return '  {name = "' + String(m.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", w = ' + m.w + ', h = ' + m.h + ', t = ' + (m.tile || 8) + ', cells = "' + hex + '"}';
+    });
+    return { name: 'maps', code: '-- made by PiLua from the map editor\nload_maps({\n' + items.join(',\n') + '\n})\n' };
+  }
+  // the Lua scripts of a project, ready for the converter (maps first, then yours in list order)
+  function scriptsOf(project) {
+    const ms = mapsScript(project);
+    return (ms ? [ms] : []).concat(project.scripts).map(s => ({ name: s.name + '.lua', code: s.code }));
+  }
+
+  function buildGameFiles(project) {
+    const body = global.Transpiler.toPython(scriptsOf(project));
+    const parts = splitAtDefs(body, PART_SIZE);
+    if (parts.length === 1) return [{ name: 'game.py', text: buildGamePy(project) }];
+    const names = parts.map((_, i) => 'game_' + (i + 1) + '.py');
+    const files = [{ name: 'game.py', text: [
+      '# game.py - your Lua game, converted to MicroPython by PiLua (started by main.py).',
+      '# It is big, so it is split into parts that are read in one at a time (less memory needed).',
+      'import gc',
+      'import pge',
+      'from pge import *',
+      '',
+      'for _part in (' + names.map(n => "'" + n + "'").join(', ') + ',):',
+      '    with open(_part) as _f:',
+      '        exec(_f.read(), globals())',
+      '    gc.collect()',
+      '',
+      'pge.run(globals())',
+      '',
+    ].join('\n') }];
+    parts.forEach((p, i) => files.push({ name: names[i], text: '# part ' + (i + 1) + ' of ' + parts.length + ' of your game (read in by game.py)\n' + p + '\n' }));
+    return files;
+  }
+
+  function buildGamePy(project) {
+    const body = global.Transpiler.toPython(scriptsOf(project));
+    return [
+      '# game.py - your Lua game, converted to MicroPython by PiLua (started by main.py).',
+      'import pge',
+      'from pge import *',
+      '',
+      body,
+      '',
+      'pge.run(globals())',
+      '',
+    ].join('\n');
+  }
+
+  function buildSpritesBin(project) {
+    const enc = new TextEncoder();
+    const out = [];
+    const sprites = project.sprites;
+    // PFS2: name, w, h, frame count, fps, then for each frame 4 pre-flipped copies (none, x, y, xy)
+    out.push(...enc.encode('PFS2'), sprites.length & 255, sprites.length >> 8);
+    for (const s of sprites) {
+      const nm = enc.encode(s.name).slice(0, 255);
+      const frames = s.frames || [s.pixels];
+      out.push(nm.length, ...nm, s.w, s.h, Math.min(255, frames.length), Math.max(1, Math.min(255, s.fps || 8)));
+      const stride = (s.w + 1) >> 1;
+      for (const px of frames.slice(0, 255)) {
+        for (let v = 0; v < 4; v++) {
+          const fx = v & 1, fy = v & 2;
+          for (let y = 0; y < s.h; y++) {
+            const sy = fy ? s.h - 1 - y : y;
+            for (let bx = 0; bx < stride; bx++) {
+              const get = (x) => { if (x >= s.w) return 0; const sx = fx ? s.w - 1 - x : x; return px[sy * s.w + sx] & 15; };
+              out.push((get(bx * 2) << 4) | get(bx * 2 + 1));
+            }
+          }
+        }
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  // pge.py (the engine) is too big for the Pico to read in at once next to the screen buffers,
+  // so it is cut the same way as the game: pge.py reads pge_1.py, pge_2.py ... into itself.
+  function buildEngineFiles() {
+    const parts = splitAtDefs(global.PicoRuntimePy.build(), 4000);
+    const names = parts.map((_, i) => 'pge_' + (i + 1) + '.py');
+    return [{ name: 'pge.py', text: [
+      '# pge.py - the PiLua engine for MicroPython (made by PiLua, do not edit).',
+      '# It is split into parts that are read in one at a time (less memory needed).',
+      'import gc',
+      'for _pge_p in (' + names.map(n => "'" + n + "'").join(', ') + ',):',
+      '    with open(_pge_p) as _pge_f:',
+      '        exec(_pge_f.read(), globals())',
+      '    gc.collect()',
+      'del _pge_p, _pge_f',
+      '# Python built-ins copied in: this module (and every game, through "from pge import *") has so',
+      '# many names that looking up a built-in like len() or range() was ~40 us; found here it is ~5 us',
+      'import builtins as _pge_b',
+      "for _pge_p in ('range', 'len', 'int', 'str', 'float', 'bool', 'tuple', 'list', 'dict', 'isinstance',",
+      "               'round', 'id', 'chr', 'ord', 'sorted', 'enumerate', 'zip', 'getattr', 'hasattr', 'setattr',",
+      "               'iter', 'next', 'print', 'repr', 'hash', 'divmod', 'pow', 'any', 'all', 'map', 'filter',",
+      "               'sum', 'open', 'callable', 'memoryview', 'bytearray', 'bytes', 'object', 'super', 'type',",
+      "               'min', 'max', 'abs', 'Exception', 'KeyError', 'IndexError', 'TypeError', 'ValueError',",
+      "               'MemoryError', 'KeyboardInterrupt', 'OSError', 'StopIteration', 'RuntimeError'):",
+      '    if _pge_p not in globals() and hasattr(_pge_b, _pge_p):',
+      '        globals()[_pge_p] = getattr(_pge_b, _pge_p)',
+      'del _pge_p, _pge_b',
+      '',
+    ].join('\n') }, ...parts.map((p, i) => ({ name: names[i], text: '# engine part ' + (i + 1) + ' of ' + parts.length + ' (read in by pge.py)\n' + p + '\n' }))];
+  }
+
+  // cut Python source into parts of about `size` characters, only right before a top-level def / class
+  function splitAtDefs(src, size) {
+    const parts = [];
+    let cur = [], n = 0;
+    for (const ln of src.split('\n')) {
+      if (n > size && (ln.startsWith('def ') || ln.startsWith('class '))) { parts.push(cur.join('\n')); cur = []; n = 0; }
+      cur.push(ln); n += ln.length + 1;
+    }
+    parts.push(cur.join('\n'));
+    return parts;
+  }
+
+  // what goes onto the Pico: the launcher, menu and engine at the top, the game in /games/<name>/
+  function buildFiles(project) {
+    const enc = new TextEncoder();
+    const dir = 'games/' + gameSlug(project) + '/';
+    return [
+      { name: 'main.py', data: enc.encode(buildMainPy(project)) },
+      { name: 'menu.py', data: enc.encode(buildMenuPy()) },
+      ...buildEngineFiles().map(f => ({ name: f.name, data: enc.encode(f.text) })),
+      { name: dir + 'cfg.py', data: enc.encode(buildCfgPy(project)) },
+      ...buildGameFiles(project).map(f => ({ name: dir + f.name, data: enc.encode(f.text) })),
+      { name: dir + 'sprites.bin', data: buildSpritesBin(project) },
+    ];
+  }
+
+  function memoryReport(project) {
+    // the frame being drawn + a copy of the last one sent (to send only what changed) + the send buffer
+    const fbKB = (project.game.w * project.game.h * 2 * 2 + 10240) / 1024;
+    const sprKB = buildSpritesBin(project).length / 1024;
+    const heap = BOARDS[project.hardware.board].heapKB;
+    return { fbKB, sprKB, heap, ok: fbKB + sprKB + 40 < heap };
+  }
+
+  // ---------- minimal ZIP (store only) ----------
+  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = (d) => { let c = 0xFFFFFFFF; for (let i = 0; i < d.length; i++) c = CRC[(c ^ d[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  function zip(files) {
+    const enc = new TextEncoder();
+    const parts = [], central = [];
+    let offset = 0;
+    const u16 = (v) => [v & 255, (v >> 8) & 255];
+    const u32 = (v) => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
+    for (const f of files) {
+      const name = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+      const head = [...u32(0x04034b50), ...u16(20), ...u16(0), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(sz), ...u32(sz), ...u16(name.length), ...u16(0)];
+      parts.push(new Uint8Array(head), name, f.data);
+      central.push([...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(sz), ...u32(sz), ...u16(name.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(offset), ...name]);
+      offset += head.length + name.length + sz;
+    }
+    const cd = new Uint8Array(central.flat());
+    const end = new Uint8Array([...u32(0x06054b50), ...u16(0), ...u16(0), ...u16(files.length), ...u16(files.length), ...u32(cd.length), ...u32(offset), ...u16(0)]);
+    return new Blob([...parts, cd, end], { type: 'application/zip' });
+  }
+
+  // ---------- Web Serial: MicroPython raw REPL ----------
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  class PicoSerial {
+    constructor(onText) { this.onText = onText || (() => { }); this.buf = ''; this.port = null; this.capture = false; }
+    get supported() { return 'serial' in navigator; }
+    get connected() { return !!this.port; }
+    async connect() {
+      if (!this.supported) throw new Error('USB upload is not available in this browser. Use Microsoft Edge or Chrome, or use Export ZIP instead.');
+      // Raspberry Pi (Pico), Espressif (ESP32-S3 USB), and the USB chips on ESP32 boards: CP210x, CH340, FTDI
+      this.port = await navigator.serial.requestPort({ filters: [0x2E8A, 0x303A, 0x10C4, 0x1A86, 0x0403].map(v => ({ usbVendorId: v })) });
+      await this.port.open({ baudRate: 115200 });
+      this.writer = this.port.writable.getWriter();
+      this.readLoop();
+    }
+    async readLoop() {
+      const dec = new TextDecoder();
+      try {
+        while (this.port && this.port.readable && !this.closing) {
+          this.reader = this.port.readable.getReader();
+          while (true) {
+            const { value, done } = await this.reader.read();
+            if (done) break;
+            const t = dec.decode(value, { stream: true });
+            this.buf += t;
+            if (!this.capture) this.onText(t);
+          }
+          this.reader.releaseLock();
+        }
+      } catch (e) { this.onText('\n[serial closed: ' + e.message + ']\n'); }
+    }
+    async disconnect() {
+      // stop the read loop first, otherwise it grabs the port again and close() fails (port stays busy)
+      this.closing = true;
+      try { if (this.reader) await this.reader.cancel(); } catch (e) { }
+      await sleep(50);
+      try { this.reader && this.reader.releaseLock(); } catch (e) { }
+      try { this.writer.releaseLock(); } catch (e) { }
+      try { await this.port.close(); } catch (e) { this.onText('\n[could not close the port: ' + e.message + ']\n'); }
+      this.port = null; this.reader = null; this.closing = false;
+    }
+    async write(data) {
+      if (typeof data === 'string') data = new TextEncoder().encode(data);
+      for (let i = 0; i < data.length; i += 256) { await this.writer.write(data.slice(i, i + 256)); if (data.length > 256) await sleep(5); }
+    }
+    async waitFor(s, timeout = 5000) {
+      const t0 = Date.now();
+      while (true) {
+        const i = this.buf.indexOf(s);
+        if (i >= 0) { const before = this.buf.slice(0, i); this.buf = this.buf.slice(i + s.length); return before; }
+        if (Date.now() - t0 > timeout) throw new Error('Timed out waiting for the Pico (' + JSON.stringify(s) + '). Is MicroPython installed?');
+        await sleep(10);
+      }
+    }
+    async interrupt() { await this.write('\r\x03\x03'); }
+    async enterRaw() {
+      this.capture = true;
+      await this.write('\r\x03\x03');
+      await sleep(150);
+      this.buf = '';
+      await this.write('\x01');
+      await this.waitFor('raw REPL; CTRL-B to exit\r\n>');
+    }
+    async exec(code, timeout = 10000) {
+      await this.write(code);
+      await this.write('\x04');
+      await this.waitFor('OK', timeout);
+      const out = await this.waitFor('\x04', timeout);
+      const errTxt = await this.waitFor('\x04', timeout);
+      await this.waitFor('>', timeout);
+      if (errTxt.trim()) throw new Error(errTxt.trim());
+      return out;
+    }
+    async writeFile(name, data, progress) {
+      // make the folders first (games/<name>/...)
+      const parts = name.split('/').slice(0, -1);
+      if (parts.length) await this.exec("import os\n_p=''\nfor _d in " + JSON.stringify(parts) + ":\n _p += _d\n try:\n  os.mkdir(_p)\n except OSError:\n  pass\n _p += '/'");
+      await this.exec("import binascii as _B\n_f=open('" + name + "','wb')");
+      const CH = 1536;
+      for (let i = 0; i < data.length; i += CH * 2) {
+        let code = '';
+        for (let j = i; j < Math.min(i + CH * 2, data.length); j += CH) {
+          let bin = ''; const part = data.slice(j, j + CH);
+          for (let k = 0; k < part.length; k++) bin += String.fromCharCode(part[k]);
+          code += "_f.write(_B.a2b_base64('" + btoa(bin) + "'))\n";
+        }
+        await this.exec(code);
+        if (progress) progress(Math.min(1, (i + CH * 2) / data.length));
+      }
+      await this.exec('_f.close()');
+    }
+    async run(files, log) {
+      await this.enterRaw();
+      try {
+        const ver = (await this.exec("import sys\nprint(sys.implementation.version[0], sys.implementation.version[1], sys.implementation._machine if hasattr(sys.implementation,'_machine') else '')")).trim();
+        log('Board: MicroPython ' + ver);
+        const [maj, min] = ver.split(' ').map(Number);
+        if (maj === 1 && min < 20) log('WARNING: MicroPython 1.20+ is required (framebuf.ellipse / blit palette). Please update the firmware.');
+        // tidy up: files of the old one-game layout at the top, and old parts of this game
+        const dir = (files.find(f => f.name.endsWith('/cfg.py')) || { name: '' }).name.replace(/cfg\.py$/, '');
+        if (dir) {
+          await this.exec([
+            'import os',
+            "_g = " + JSON.stringify(dir.replace(/\/$/, '')),
+            'for _n in os.listdir():',
+            "    if (_n.startswith('game') and _n.endswith('.py')) or _n == 'sprites.bin':",
+            '        os.remove(_n)',
+            'try:',
+            '    for _n in os.listdir(_g):',
+            "        if _n.startswith('game'):",
+            "            os.remove(_g + '/' + _n)",
+            'except OSError:',
+            '    pass',
+          ].join('\n'));
+        }
+        for (const f of files) {
+          log('Uploading ' + f.name + ' (' + f.data.length + ' bytes)...');
+          await this.writeFile(f.name, f.data);
+        }
+        if (dir) {
+          // a save from the old layout (save.json at the top) moves into the game's folder
+          await this.exec("import os\ntry:\n os.stat('" + dir + "save.json')\nexcept OSError:\n try:\n  os.rename('save.json', '" + dir + "save.json')\n except OSError:\n  pass");
+          // start the game that was just uploaded (the menu comes back at the next power-up)
+          await this.exec("f = open('launch.txt', 'w')\nf.write('" + dir.split('/')[1] + "')\nf.close()");
+        }
+        log('Upload finished. Restarting the Pico...');
+      } finally {
+        await this.write('\x02');
+        await sleep(100);
+        this.capture = false;
+        this.buf = '';
+      }
+      await this.write('\x04');
+    }
+
+    // ---- looking at the files on the Pico ----
+    // Runs fn() in the raw REPL (this stops the game for a moment), then restarts the game.
+    async withRaw(fn) {
+      await this.enterRaw();
+      try { return await fn(); }
+      finally {
+        await this.write('\x02');
+        await sleep(100);
+        this.capture = false;
+        this.buf = '';
+        await this.write('\x04');                       // soft reset: main.py (the game) starts again
+      }
+    }
+    // [{ name, size }] for the top folder (size -1 = a folder)
+    async listFiles() {
+      return this.withRaw(async () => {
+        const out = await this.exec("import os\nfor _n in sorted(os.listdir()):\n _s = os.stat(_n)\n print(_n + '|' + str(-1 if _s[0] & 0x4000 else _s[6]))");
+        return out.split(/\r?\n/).filter(l => l.includes('|')).map(l => {
+          const i = l.lastIndexOf('|');
+          return { name: l.slice(0, i), size: Number(l.slice(i + 1)) };
+        });
+      });
+    }
+    // the file's bytes (sent as base64 so any file comes through safely)
+    async readFile(name) {
+      return this.withRaw(async () => {
+        const out = await this.exec('import binascii as _B\n_f = open(' + JSON.stringify(name) + ", 'rb')\nwhile True:\n _b = _f.read(384)\n if not _b:\n  break\n print(_B.b2a_base64(_b).decode().strip())\n_f.close()", 30000);
+        const bytes = [];
+        for (const line of out.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          const bin = atob(line.trim());
+          for (let i = 0; i < bin.length; i++) bytes.push(bin.charCodeAt(i));
+        }
+        return new Uint8Array(bytes);
+      });
+    }
+    async deleteFile(name) {
+      return this.withRaw(() => this.exec('import os\nos.remove(' + JSON.stringify(name) + ')'));
+    }
+  }
+
+  global.PicoExport = { scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode };
+})(typeof window !== 'undefined' ? window : globalThis);
