@@ -66,7 +66,7 @@
     for (const item of list) {
       const card = document.createElement('div');
       card.className = 'gcard';
-      card.innerHTML = '<div class="gthumb"><canvas></canvas></div><div class="gbody"><b>' + esc(item.title) + '</b><span class="gby">by ' + esc(item.by) + (item.blocks ? ' <i class="gtag">VPiLua blocks</i>' : '') + '</span><p>' + esc(item.about) + '</p>' +
+      card.innerHTML = '<div class="gthumb"><canvas></canvas></div><div class="gbody"><b>' + esc(item.title) + '</b><span class="gby">by ' + esc(item.by) + (item.blocks ? ' <i class="gtag">VPiLua</i>' : '') + '</span><p>' + esc(item.about) + '</p>' +
         '<div class="grow"><button class="gbtn primary play">Play</button><a class="gbtn" href="' + esc(EDITOR + '#p=' + item.code) + '">Open in PiLua</a></div></div>';
       grid.appendChild(card);
       let p;
@@ -140,7 +140,7 @@
     let p;
     try { p = await PFMulti.unpack(m[0]); } catch (x) { msg.textContent = 'That link is broken or cut off. Copy it again with Share.'; return; }
     if (!p || !Array.isArray(p.scripts)) { msg.textContent = 'That link has no game in it.'; return; }
-    const entry = { title: $('#fTitle').value.trim(), by: $('#fBy').value.trim(), about: $('#fAbout').value.trim(), blocks: p.scripts.some(s => s.blocks) || undefined, code: m[0] };
+    const entry = { title: $('#fTitle').value.trim(), by: $('#fBy').value.trim(), about: $('#fAbout').value.trim(), blocks: p.scripts.some(s => s.blocks || s.graph) || undefined, code: m[0] };
     const body = 'Please add my game to the PiLua gallery!\n\n**' + entry.title + '** by ' + entry.by + '\n' + entry.about + '\n\nPlay it: ' + EDITOR + '#p=' + entry.code + '\n\n<details><summary>gallery.json entry</summary>\n\n```json\n' + JSON.stringify(entry) + '\n```\n</details>\n';
     let url = 'https://github.com/' + REPO + '/issues/new?labels=gallery&title=' + encodeURIComponent('Gallery: ' + entry.title) + '&body=' + encodeURIComponent(body);
     if (url.length > 7500) {

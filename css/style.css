@@ -318,3 +318,70 @@ li.CodeMirror-hint-active .hint-desc { color: #dbe6ff; }
 #blocklyDiv .blocklyText { letter-spacing: .2px; }
 #blocklyDiv .blocklyTreeRow { border-radius: 0; height: 26px; line-height: 26px; }
 #blocklyDiv .blocklyToolboxCategory .blocklyTreeRowContentContainer { padding-left: 4px; }
+
+/* ---------------- VPiLua node graph (Unreal Blueprint look, GameMaker-style nodes) ---------------- */
+#blocklyDiv[hidden], #graphHost[hidden] { display: none; }
+#graphHost { flex: 1; min-width: 0; position: relative; overflow: hidden; outline: none; cursor: default; user-select: none;
+  background-color: #1f1f21;
+  background-image: linear-gradient(#141415 1.5px, transparent 1.5px), linear-gradient(90deg, #141415 1.5px, transparent 1.5px),
+    linear-gradient(#29292c 1px, transparent 1px), linear-gradient(90deg, #29292c 1px, transparent 1px); }
+.ngcanvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.ngwires { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; }
+.ngwire { fill: none; stroke-width: 2.5; pointer-events: stroke; cursor: pointer; opacity: .9; }
+.ngwire.exec { stroke-width: 3.5; }
+.ngwire:hover { stroke-width: 5; opacity: 1; }
+.ngwire.temp { stroke-dasharray: 6 4; pointer-events: none; }
+.nglayer { position: absolute; left: 0; top: 0; }
+.gn { position: absolute; min-width: 170px; background: rgba(14, 14, 16, .93); border: 1px solid #000; border-radius: 9px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .55), inset 0 0 0 1px rgba(255, 255, 255, .06); font: 12px var(--ui); color: #e8e8ea; }
+.gn.sel { box-shadow: 0 0 0 2px #f2a33a, 0 6px 18px rgba(0, 0, 0, .55); }
+.gn.err { box-shadow: 0 0 0 2px #ff4d4d, 0 0 18px rgba(255, 60, 60, .5); }
+.gn.nope { animation: ngnope .35s; }
+@keyframes ngnope { 30% { transform: translateX(-4px); } 60% { transform: translateX(4px); } }
+.gnh { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 8px; border-radius: 8px 8px 0 0; cursor: move;
+  background: linear-gradient(90deg, var(--c) 0%, color-mix(in srgb, var(--c) 45%, transparent) 70%, transparent 100%);
+  font-weight: 700; font-size: 12.5px; text-shadow: 0 1px 2px #000; border-bottom: 1px solid rgba(255, 255, 255, .07); }
+.gnh img { width: 16px; height: 16px; image-rendering: pixelated; }
+.gn.event .gnh { padding: 7px 12px 7px 8px; font-size: 13px; }
+.gn.pure { min-width: 120px; }
+.gn.pure .gnh { padding: 3px 9px 3px 7px; font-size: 11.5px; }
+.gnb { padding: 5px 0 7px; display: flex; flex-direction: column; gap: 3px; }
+.gnrow { display: flex; align-items: center; gap: 6px; min-height: 20px; padding: 0 8px; }
+.gnrow label { color: #c8cad0; white-space: nowrap; }
+.gnexec { justify-content: space-between; }
+.gnright, .gnout { display: flex; align-items: center; gap: 6px; justify-content: flex-end; margin-left: auto; }
+.gnout { padding-right: 8px; }
+.gnf label { color: #9ea2ab; font-size: 11px; min-width: 52px; }
+.gnf select, .gnf input, .gnval input { font: 11.5px var(--mono); background: #2a2b30; color: #f0f0f2; border: 1px solid #3c3d44; border-radius: 4px; padding: 1px 4px; height: 20px; }
+.gnf select { max-width: 130px; }
+.gnf input { width: 110px; }
+.gnval input { width: 62px; }
+.gnval input.num { width: 46px; text-align: right; }
+.gnval input[type=checkbox] { width: 14px; height: 14px; accent-color: #e04848; }
+.gnin.wired .gnval { display: none; }
+select.ngcol { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; font-weight: 700; }
+.pin { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; cursor: crosshair; flex: none; }
+.pin.data::before { content: ""; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--p); box-sizing: border-box; }
+.pin.data.on::before { background: var(--p); }
+.pin.exec svg { width: 13px; height: 13px; }
+.pin.exec path { fill: none; stroke: #fff; stroke-width: 1.4; }
+.pin.exec.on path { fill: #fff; }
+.pin:hover { filter: drop-shadow(0 0 3px #fff); }
+.gnerr { position: absolute; left: 0; top: calc(100% + 6px); width: 260px; background: #3a1416; border: 1px solid #ff4d4d; color: #ffd7d5; border-radius: 6px; padding: 6px 9px; font: 12px/1.4 var(--ui); white-space: pre-wrap; z-index: 3; }
+.ngvars { position: absolute; left: 10px; top: 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; max-width: 60%; background: rgba(14, 14, 16, .85); border: 1px solid #333; border-radius: 7px; padding: 5px 8px; font: 11.5px var(--ui); color: #9ea2ab; z-index: 2; }
+.ngvars b { color: #ddd; margin-right: 3px; }
+.ngvar { font: 11.5px var(--mono); background: #a0522d; color: #fff; border-radius: 4px; padding: 1px 7px; cursor: pointer; }
+.ngvar:hover { filter: brightness(1.2); }
+.ngvadd { background: #2a2b30; border: 1px solid #444; color: #ddd; border-radius: 4px; padding: 0 7px; font-size: 12px; cursor: pointer; }
+.ngadd { position: absolute; right: 12px; top: 10px; z-index: 2; background: #2563eb; border: 1px solid #2563eb; color: #fff; font-weight: 700; border-radius: 6px; padding: 4px 11px; cursor: pointer; }
+.nghelp { position: absolute; left: 10px; bottom: 8px; right: 10px; font: 11px var(--ui); color: #6f737c; z-index: 2; pointer-events: none; }
+.nghelp b { color: #9ea2ab; }
+.ngpal { position: fixed; z-index: 60; width: 280px; max-height: 370px; display: flex; flex-direction: column; background: #1b1c20; border: 1px solid #3b3e46; border-radius: 8px; box-shadow: 0 12px 30px rgba(0, 0, 0, .6); overflow: hidden; }
+.ngpal[hidden] { display: none; }
+.ngpal input { margin: 7px; padding: 5px 8px; background: #121316; border: 1px solid #3b3e46; border-radius: 5px; color: #eee; font: 12.5px var(--ui); outline: none; }
+.ngplist { overflow: auto; padding: 0 0 6px; }
+.ngpcat { font: 700 10.5px var(--ui); text-transform: uppercase; letter-spacing: .5px; color: #fff; padding: 5px 10px 2px; border-left: 3px solid var(--c); margin-top: 3px; }
+.ngpitem { display: flex; align-items: center; gap: 7px; padding: 3px 10px 3px 16px; font: 12.5px var(--ui); color: #d7dae0; cursor: pointer; }
+.ngpitem img { width: 14px; height: 14px; image-rendering: pixelated; }
+.ngpitem:hover, .ngpitem.hot { background: #2563eb; color: #fff; }
+.ngpnone { padding: 8px 12px; color: #777; font-size: 12px; }

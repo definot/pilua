@@ -9,6 +9,7 @@
     py: ['.kkkkk..', '.kwwwkk.', '.kbbwwkk', '.kbwyywk', '.kwwyywk', '.kwwwwwk', '.kwyybwk', '.kkkkkkk'],
     book: ['.kkkkkk.', 'kbbbbbbk', 'kbwwwwbk', 'kbbbbbbk', 'kbbbbbbk', 'kbbbbbbk', 'kwwwwwwk', '.kkkkkk.'],
     blocks: ['........', 'yyyy....', 'yyyyyyk.', '.bbbbbb.', '.bbbbbbb', 'gggggg..', 'gggggg..', '........'],
+    graph: ['kk......', 'kwk.....', 'kk.yyy..', '...y....', '...y..kk', '...yyykb', '......kk', '........'],
     map: ['kkkkkkkk', 'kgggbbbk', 'kgnngbbk', 'kgggggbk', 'kbbgnngk', 'kbbgggyk', 'kbgggyyk', 'kkkkkkkk'],
     users: ['........', '.ww..dd.', '.ww..dd.', '........', 'wwwwdddd', 'wwwwdddd', 'wwwwdddd', '........'],
     play: ['..w.....', '..ww....', '..www...', '..wwww..', '..wwww..', '..www...', '..ww....', '..w.....'],

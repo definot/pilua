@@ -116,7 +116,7 @@
     tabs.forEach(t => {
       const d = document.createElement('div');
       d.className = 'tab' + (cur && cur.kind === t.kind && cur.obj === t.obj ? ' on' : '');
-      d.appendChild(t.kind === 'sprite' ? thumb(t.obj) : PFIcon(t.kind === 'script' && t.obj.blocks ? 'blocks' : TAB_ICONS[t.kind]));
+      d.appendChild(t.kind === 'sprite' ? thumb(t.obj) : PFIcon(t.kind === 'script' ? scriptIcon(t.obj) : TAB_ICONS[t.kind]));
       const lbl = document.createElement('span');
       lbl.textContent = t.kind === 'sprite' || t.kind === 'map' ? t.obj.name : t.kind === 'script' ? scriptFile(t.obj) : TAB_NAMES[t.kind];
       d.appendChild(lbl);
@@ -147,8 +147,13 @@
   const cleanName = (s, fallback) => (s || '').trim().replace(/[^A-Za-z0-9_\-]/g, '_') || fallback;
   function uniqueName(list, base) { let n = base, i = 1; while (list.some(r => r.name === n)) n = base + '_' + (i++); return n; }
   function createSprite() { addSprite(); selected = { kind: 'sprite', obj: P.sprites[curSprite] }; show('sprite'); }
-  const scriptFile = (s) => s.name + (s.blocks ? '.vpilua' : '.lua');
+  const scriptFile = (s) => s.name + (s.blocks || s.graph ? '.vpilua' : '.lua');
+  const scriptIcon = (s) => s.graph ? 'graph' : s.blocks ? 'blocks' : 'script';
   // VPiLua: a script made of blocks (blocks.js). Its Lua is made from the blocks.
+  function createGraphScript() {
+    P.scripts.push({ name: uniqueName(P.scripts, P.scripts.length ? 'nodes' : 'main'), code: '', graph: {} });
+    save(); selected = { kind: 'script', obj: P.scripts[P.scripts.length - 1] }; openScript(P.scripts.length - 1);
+  }
   function createBlockScript() {
     P.scripts.push({ name: uniqueName(P.scripts, P.scripts.length ? 'blocks' : 'main'), code: '', blocks: {} });
     save(); selected = { kind: 'script', obj: P.scripts[P.scripts.length - 1] }; openScript(P.scripts.length - 1);
@@ -184,7 +189,7 @@
       curSprite = i + 1; save(); show('sprite');
     } else {
       const i = P.scripts.indexOf(obj);
-      P.scripts.splice(i + 1, 0, Object.assign({ name: uniqueName(P.scripts, obj.name + '_copy'), code: obj.code }, obj.blocks ? { blocks: JSON.parse(JSON.stringify(obj.blocks)) } : {}));
+      P.scripts.splice(i + 1, 0, Object.assign({ name: uniqueName(P.scripts, obj.name + '_copy'), code: obj.code }, obj.blocks ? { blocks: JSON.parse(JSON.stringify(obj.blocks)) } : {}, obj.graph ? { graph: JSON.parse(JSON.stringify(obj.graph)) } : {}));
       save(); openScript(i + 1);
     }
   }
@@ -301,6 +306,7 @@
   });
   window.addEventListener('keydown', (e) => {
     if (isTypingAnywhere() || running) return;
+    if (e.target && e.target.closest && e.target.closest('#blocksHost, .ngpal')) return;
     const s = selected || currentTab();
     if (!s || (s.kind !== 'sprite' && s.kind !== 'script')) return;
     if (e.key === 'Delete') { e.preventDefault(); deleteRes(s.kind, s.obj); }
@@ -339,7 +345,7 @@
     const cl = $('#scriptList'); cl.textContent = '';
     P.scripts.forEach((s, i) => {
       const li = document.createElement('li');
-      li.appendChild(PFIcon(s.blocks ? 'blocks' : 'script')); li.appendChild(document.createTextNode(scriptFile(s)));
+      li.appendChild(PFIcon(scriptIcon(s))); li.appendChild(document.createTextNode(scriptFile(s)));
       if (view === 'script' && i === curScript) li.classList.add('active');
       if (selected && selected.obj === s) li.classList.add('sel');
       li.onclick = () => { selected = { kind: 'script', obj: s }; openScript(i); };
@@ -441,11 +447,14 @@
     clearErrLine();
     editor.swapDoc(docFor(s));
     $('#scriptName').value = s.name;
-    const isB = !!s.blocks;
-    $('#codeHost').hidden = isB; $('#blocksHost').hidden = !isB;
-    $$('.blkonly').forEach(e => { e.hidden = !isB; });
+    const isB = !!s.blocks, isG = !!s.graph;
+    $('#codeHost').hidden = isB || isG; $('#blocksHost').hidden = !(isB || isG);
+    $('#blocklyDiv').hidden = !isB; $('#graphHost').hidden = !isG;
+    $$('.blkonly').forEach(e => { e.hidden = !(isB || isG); });
+    $('.vbadge').textContent = isG ? 'VPiLua nodes' : 'VPiLua blocks';
     show('script');
     if (isB) openBlocks(s);
+    if (isG) openGraph(s);
     if (line) {
       setTimeout(() => {
         editor.setCursor({ line: line - 1, ch: 0 });
@@ -463,7 +472,26 @@
     const s = P.scripts[curScript]; s.name = e.target.value.replace(/[^A-Za-z0-9_\-]/g, '') || 'script'; renderLists(); save(); renderTabs();
   };
   $('#addScript').onclick = () => createScript();
-  $('#addBlocks').onclick = () => createBlockScript();
+  $('#addBlocks').onclick = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    openMenu(r.left, r.bottom + 4, [
+      { label: 'Node graph (nodes + wires, Unreal style)', fn: createGraphScript },
+      { label: 'Action list (blocks, GameMaker style)', fn: createBlockScript },
+    ]);
+  };
+  // what VPiLua editors do when their script changes
+  function vpChanged(sc) {
+    const d = docs.get(sc);
+    if (d && d.getValue() !== sc.code) { mpApplying = true; try { d.setValue(sc.code); } finally { mpApplying = false; } }
+    clearErrLine(); save();
+    if (P.scripts[curScript] === sc) renderBlockLua(sc);
+  }
+  function openGraph(s) {
+    PFGraph.open($('#graphHost'), s, {
+      sprites: () => P.sprites.map(x => x.name), maps: () => (P.maps || []).map(m => m.name), palette: () => P.palette, onChange: vpChanged,
+    });
+    renderBlockLua(s);
+  }
   // ---- the block editor
   let blocksShown = null, blocksOpening = null;
   function renderBlockLua(s) {
@@ -480,12 +508,7 @@
     $('#blocksLoading').hidden = PFBlocks.isLoaded();
     blocksOpening = PFBlocks.open($('#blocklyDiv'), s, {
       sprites: () => P.sprites.map(x => x.name), maps: () => (P.maps || []).map(m => m.name), palette: () => P.palette,
-      onChange: (sc) => {
-        const d = docs.get(sc);
-        if (d && d.getValue() !== sc.code) { mpApplying = true; try { d.setValue(sc.code); } finally { mpApplying = false; } }
-        clearErrLine(); save();
-        if (P.scripts[curScript] === sc) renderBlockLua(sc);
-      },
+      onChange: vpChanged,
     }).then(() => { $('#blocksLoading').hidden = true; renderBlockLua(s); })
       .catch((e) => { blocksShown = null; $('#blocksLoading').textContent = 'Could not load the blocks: ' + e.message + '. The first time, PiLua needs the internet to download them.'; log('could not load the blocks: ' + e.message, 'err'); });
     return blocksOpening;
@@ -496,9 +519,9 @@
     setTimeout(() => PFBlocks.resize(), 0);
   };
   $('#blocksToCode').onclick = () => {
-    const s = P.scripts[curScript]; if (!s || !s.blocks) return;
+    const s = P.scripts[curScript]; if (!s || !(s.blocks || s.graph)) return;
     if (!confirm('Turn "' + s.name + '" into Lua code?\n\nYou can then type it like a normal script, but it can\'t go back to blocks. (Tip: duplicate the script first to keep the blocks too.)')) return;
-    delete s.blocks; blocksShown = null; docs.delete(s);
+    delete s.blocks; delete s.graph; blocksShown = null; docs.delete(s);
     save(); openScript(curScript); renderLists(); renderTabs();
     toast(s.name + ' is Lua code now');
   };
@@ -1373,7 +1396,17 @@
       if (fr.tip) log('   try:  ' + fr.tip.replace(/\n/g, '\n         '), 'tip');
       log('   (' + (phase ? phase + ' error' : 'error') + ': ' + msg + ')', 'dim');
     } else log((phase ? phase + ' error' : 'Error') + (w.file ? ' in ' + w.file + ':' + w.line : '') + ': ' + msg, 'err');
-    if (si >= 0 && P.scripts[si].blocks) {
+    if (si >= 0 && P.scripts[si].graph) {
+      const sc = P.scripts[si];
+      if (P.scripts[curScript] !== sc || view !== 'script') openScript(si);
+      const text = fr ? fr.text.replace(/`/g, '"') + (fr.tip ? '\ntry: ' + fr.tip : '') : msg;
+      setTimeout(() => {
+        if (!PFGraph.markError(line, text)) log('   (in the Lua made from the nodes, line ' + line + ')', 'dim');
+        const row = $('#bluaCode').children[line - 1];
+        $$('#bluaCode .bad').forEach(e => e.classList.remove('bad'));
+        if (row) row.classList.add('bad');
+      }, 30);
+    } else if (si >= 0 && P.scripts[si].blocks) {
       const sc = P.scripts[si];
       if (P.scripts[curScript] !== sc || view !== 'script') openScript(si);
       const text = fr ? fr.text.replace(/`/g, '"') + (fr.tip ? '\n\ntry: ' + fr.tip : '') : msg;
@@ -1759,8 +1792,8 @@ GP13  →  BL (backlight)
   const mpLive = () => !!(mpSess && mpSess.active && mpSess.connectedCount > 0);
   function mpStatus(msg, cls) { const e = $('#mpStatus'); e.textContent = msg || ''; e.className = 'small ' + (cls || ''); }
   // the project without its code (to see if anything besides typing changed)
-  const mpMeta = () => JSON.stringify(Object.assign({}, P, { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, blocks: sc.blocks })) }));
-  const mpProject = () => Object.assign(JSON.parse(JSON.stringify(P)), { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, code: sc.code, blocks: sc.blocks })) });
+  const mpMeta = () => JSON.stringify(Object.assign({}, P, { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, blocks: sc.blocks, graph: sc.graph && { nodes: sc.graph.nodes, links: sc.graph.links, vars: sc.graph.vars } })) }));
+  const mpProject = () => Object.assign(JSON.parse(JSON.stringify(P)), { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, code: sc.code, blocks: sc.blocks, graph: sc.graph })) });
 
   mpHook = () => {
     if (!mpLive() || mpApplying) return;
@@ -1834,6 +1867,12 @@ GP13  →  BL (backlight)
       if (loc) {
         loc.name = rs.name;
         // block scripts: take their blocks (whole) when they changed
+        const sameGraph = (a, b) => JSON.stringify(a && [a.nodes, a.links, a.vars]) === JSON.stringify(b && [b.nodes, b.links, b.vars]);
+        if (rs.graph && !sameGraph(rs.graph, loc.graph)) {
+          loc.graph = Object.assign({}, rs.graph, { view: (loc.graph && loc.graph.view) || rs.graph.view }); loc.code = rs.code || loc.code;
+          const d = docs.get(loc); if (d) d.setValue(loc.code);
+          if (P.scripts[curScript] === loc) reloadBlocks = true;
+        }
         if (rs.blocks && JSON.stringify(rs.blocks) !== JSON.stringify(loc.blocks)) {
           loc.blocks = rs.blocks; loc.code = rs.code || loc.code;
           const d = docs.get(loc); if (d) d.setValue(loc.code);
@@ -1841,7 +1880,7 @@ GP13  →  BL (backlight)
         }
         return loc;
       }
-      return Object.assign({ id: rs.id, name: rs.name, code: rs.code || '' }, rs.blocks ? { blocks: rs.blocks } : {});
+      return Object.assign({ id: rs.id, name: rs.name, code: rs.code || '' }, rs.blocks ? { blocks: rs.blocks } : {}, rs.graph ? { graph: rs.graph } : {});
     });
     const q = normalize(Object.assign({}, p, { scripts: [] }));
     P.maps = q.maps; P.solid = q.solid; P.sprites = q.sprites; P.palette = q.palette; P.game = q.game; P.hardware = q.hardware; P.transparent = q.transparent; P.name = q.name;
