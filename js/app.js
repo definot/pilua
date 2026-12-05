@@ -56,6 +56,9 @@
     return s;
   }
   let saveTimer = null;
+  // the version: bump MAJOR.MINOR by hand for big releases; the build number is the ?v= of the files
+  const BUILD = ((/[?&]v=(\d+)/.exec((document.querySelector('script[src*="js/app.js"]') || {}).src || '') || [])[1]) || 'dev';
+  const VERSION = '1.1 (build ' + BUILD + ')';
   let mpHook = null;          // multiplayer: told about every change, so it can send it on
   function save() {
     if (mpHook) mpHook();
@@ -113,9 +116,9 @@
     tabs.forEach(t => {
       const d = document.createElement('div');
       d.className = 'tab' + (cur && cur.kind === t.kind && cur.obj === t.obj ? ' on' : '');
-      d.appendChild(t.kind === 'sprite' ? thumb(t.obj) : PFIcon(TAB_ICONS[t.kind]));
+      d.appendChild(t.kind === 'sprite' ? thumb(t.obj) : PFIcon(t.kind === 'script' && t.obj.blocks ? 'blocks' : TAB_ICONS[t.kind]));
       const lbl = document.createElement('span');
-      lbl.textContent = t.kind === 'sprite' || t.kind === 'map' ? t.obj.name : t.kind === 'script' ? t.obj.name + '.lua' : TAB_NAMES[t.kind];
+      lbl.textContent = t.kind === 'sprite' || t.kind === 'map' ? t.obj.name : t.kind === 'script' ? scriptFile(t.obj) : TAB_NAMES[t.kind];
       d.appendChild(lbl);
       const x = document.createElement('b'); x.className = 'tabx'; x.textContent = '×'; x.title = 'Close';
       x.onclick = (e) => { e.stopPropagation(); closeTab(t); };
@@ -144,6 +147,12 @@
   const cleanName = (s, fallback) => (s || '').trim().replace(/[^A-Za-z0-9_\-]/g, '_') || fallback;
   function uniqueName(list, base) { let n = base, i = 1; while (list.some(r => r.name === n)) n = base + '_' + (i++); return n; }
   function createSprite() { addSprite(); selected = { kind: 'sprite', obj: P.sprites[curSprite] }; show('sprite'); }
+  const scriptFile = (s) => s.name + (s.blocks ? '.vpilua' : '.lua');
+  // VPiLua: a script made of blocks (blocks.js). Its Lua is made from the blocks.
+  function createBlockScript() {
+    P.scripts.push({ name: uniqueName(P.scripts, P.scripts.length ? 'blocks' : 'main'), code: '', blocks: {} });
+    save(); selected = { kind: 'script', obj: P.scripts[P.scripts.length - 1] }; openScript(P.scripts.length - 1);
+  }
   function createScript() {
     P.scripts.push({ name: uniqueName(P.scripts, P.scripts.length ? 'script' : 'main'), code: P.scripts.length ? '-- new script\n' : PFSample.STARTER_SCRIPT });
     save(); selected = { kind: 'script', obj: P.scripts[P.scripts.length - 1] }; openScript(P.scripts.length - 1);
@@ -175,7 +184,7 @@
       curSprite = i + 1; save(); show('sprite');
     } else {
       const i = P.scripts.indexOf(obj);
-      P.scripts.splice(i + 1, 0, { name: uniqueName(P.scripts, obj.name + '_copy'), code: obj.code });
+      P.scripts.splice(i + 1, 0, Object.assign({ name: uniqueName(P.scripts, obj.name + '_copy'), code: obj.code }, obj.blocks ? { blocks: JSON.parse(JSON.stringify(obj.blocks)) } : {}));
       save(); openScript(i + 1);
     }
   }
@@ -271,7 +280,7 @@
       '-',
       ...PFExamples.map(ex => ({ label: 'Example: ' + ex.title, fn: () => addExample(ex) })),
       '-',
-      { label: 'About PiLua', fn: () => alert('PiLua v0.1\nMake games in Lua, play them on a Raspberry Pi Pico.') },
+      { label: 'About PiLua', fn: () => alert('PiLua ' + VERSION + '\nMake games in Lua (or with VPiLua blocks), play them on a Raspberry Pi Pico.') },
     ],
   };
   $$('.mtitle').forEach(m => {
@@ -330,7 +339,7 @@
     const cl = $('#scriptList'); cl.textContent = '';
     P.scripts.forEach((s, i) => {
       const li = document.createElement('li');
-      li.appendChild(PFIcon('script')); li.appendChild(document.createTextNode(s.name + '.lua'));
+      li.appendChild(PFIcon(s.blocks ? 'blocks' : 'script')); li.appendChild(document.createTextNode(scriptFile(s)));
       if (view === 'script' && i === curScript) li.classList.add('active');
       if (selected && selected.obj === s) li.classList.add('sel');
       li.onclick = () => { selected = { kind: 'script', obj: s }; openScript(i); };
@@ -432,7 +441,11 @@
     clearErrLine();
     editor.swapDoc(docFor(s));
     $('#scriptName').value = s.name;
+    const isB = !!s.blocks;
+    $('#codeHost').hidden = isB; $('#blocksHost').hidden = !isB;
+    $$('.blkonly').forEach(e => { e.hidden = !isB; });
     show('script');
+    if (isB) openBlocks(s);
     if (line) {
       setTimeout(() => {
         editor.setCursor({ line: line - 1, ch: 0 });
@@ -450,6 +463,45 @@
     const s = P.scripts[curScript]; s.name = e.target.value.replace(/[^A-Za-z0-9_\-]/g, '') || 'script'; renderLists(); save(); renderTabs();
   };
   $('#addScript').onclick = () => createScript();
+  $('#addBlocks').onclick = () => createBlockScript();
+  // ---- the block editor
+  let blocksShown = null, blocksOpening = null;
+  function renderBlockLua(s) {
+    const pre = $('#bluaCode'); pre.textContent = '';
+    (s.code || '').replace(/\n$/, '').split('\n').forEach((l, i) => {
+      const d = document.createElement('div');
+      d.dataset.n = i + 1; d.textContent = l || ' ';
+      pre.appendChild(d);
+    });
+  }
+  function openBlocks(s) {
+    if (blocksShown === s && PFBlocks.isLoaded()) { setTimeout(() => PFBlocks.resize(), 0); return blocksOpening; }
+    blocksShown = s;
+    $('#blocksLoading').hidden = PFBlocks.isLoaded();
+    blocksOpening = PFBlocks.open($('#blocklyDiv'), s, {
+      sprites: () => P.sprites.map(x => x.name), maps: () => (P.maps || []).map(m => m.name), palette: () => P.palette,
+      onChange: (sc) => {
+        const d = docs.get(sc);
+        if (d && d.getValue() !== sc.code) { mpApplying = true; try { d.setValue(sc.code); } finally { mpApplying = false; } }
+        clearErrLine(); save();
+        if (P.scripts[curScript] === sc) renderBlockLua(sc);
+      },
+    }).then(() => { $('#blocksLoading').hidden = true; renderBlockLua(s); })
+      .catch((e) => { blocksShown = null; $('#blocksLoading').textContent = 'Could not load the blocks: ' + e.message + '. The first time, PiLua needs the internet to download them.'; log('could not load the blocks: ' + e.message, 'err'); });
+    return blocksOpening;
+  }
+  $('#bluaToggle').onclick = () => {
+    const p = $('#bluaPanel'); p.hidden = !p.hidden;
+    $('#bluaToggle').textContent = p.hidden ? 'Show the Lua' : 'Hide the Lua';
+    setTimeout(() => PFBlocks.resize(), 0);
+  };
+  $('#blocksToCode').onclick = () => {
+    const s = P.scripts[curScript]; if (!s || !s.blocks) return;
+    if (!confirm('Turn "' + s.name + '" into Lua code?\n\nYou can then type it like a normal script, but it can\'t go back to blocks. (Tip: duplicate the script first to keep the blocks too.)')) return;
+    delete s.blocks; blocksShown = null; docs.delete(s);
+    save(); openScript(curScript); renderLists(); renderTabs();
+    toast(s.name + ' is Lua code now');
+  };
   $('#scriptDel').onclick = () => deleteRes('script', P.scripts[curScript]);
   const moveScript = (d) => {
     const j = curScript + d; if (j < 0 || j >= P.scripts.length) return;
@@ -1321,7 +1373,17 @@
       if (fr.tip) log('   try:  ' + fr.tip.replace(/\n/g, '\n         '), 'tip');
       log('   (' + (phase ? phase + ' error' : 'error') + ': ' + msg + ')', 'dim');
     } else log((phase ? phase + ' error' : 'Error') + (w.file ? ' in ' + w.file + ':' + w.line : '') + ': ' + msg, 'err');
-    if (si >= 0) {
+    if (si >= 0 && P.scripts[si].blocks) {
+      const sc = P.scripts[si];
+      if (P.scripts[curScript] !== sc || view !== 'script') openScript(si);
+      const text = fr ? fr.text.replace(/`/g, '"') + (fr.tip ? '\n\ntry: ' + fr.tip : '') : msg;
+      Promise.resolve(blocksOpening).then(() => {
+        if (!PFBlocks.markError(line, text)) log('   (in the Lua made from the blocks, line ' + line + ')', 'dim');
+        const row = $('#bluaCode').children[line - 1];
+        $$('#bluaCode .bad').forEach(e => e.classList.remove('bad'));
+        if (row) { row.classList.add('bad'); row.scrollIntoView({ block: 'center' }); }
+      });
+    } else if (si >= 0) {
       openScript(si, line);
       // a box under the line, in the code, saying what is wrong
       if (hasCM) setTimeout(() => {
@@ -1393,6 +1455,7 @@
           }
           G.c = 0; if (sceneFns.u) sceneFns.u();
           G.c = 0; if (sceneFns.d) sceneFns.d();
+          machine.endFrame();
         } catch (e) { reportError(e, 'Runtime'); stopGame(); return; }
         frames++;
         if (acc > frameMs * 3) acc = 0;
@@ -1646,6 +1709,8 @@
       ['solid_at("level1", x, y)', 'true if that pixel of the map is a solid tile.'],
       ['follow(x, y, [smooth], [map])', 'Camera that glides after (x, y), keeping it in the middle of the screen. smooth: 0.05 slow ... 1 instant (default 0.15). Give the map name to stop at its edges. Call <code>camera()</code> after drawing the world, before the score.'],
       ['scene("menu")', 'Switch scene: from the next frame PiLua calls <code>menu_init()</code> once, then <code>menu_update()</code> and <code>menu_draw()</code> instead of <code>_update</code> / <code>_draw</code>. <code>scene()</code> goes back to <code>_update</code> / <code>_draw</code>.'],
+      ['particles(x, y, [colour], [amount], [speed], [life])', 'A burst of little dots that fly out, fall and fade: explosions, sparkles, dust, blood. <code>particles(x, y, 8, 30, 3)</code>. They move and draw themselves at the end of the frame. If your camera moves, call <code>draw_particles()</code> in _draw (after the map) so they stay in the world.'],
+      ['draw_particles()', 'Draw the particles now, with the camera (instead of at the end of the frame).'],
       ['beep(note, [ms], [volume])', 'Play a note: <code>beep("C5", 100)</code> or a frequency <code>beep(880)</code>. Notes like "A4" "F#5" "Bb3". <code>beep()</code> stops. The game keeps running. On the Pico it needs a buzzer: set its pin in Hardware settings.'],
       ['tune("C4 E4 G4 C5:2", [ms], [volume])', 'Play notes one after another (ms each, default 150). <code>:2</code> = twice as long, "R" = a rest.'],
       ['lerp(a, b, t)', 'The value t of the way from a to b (0 = a, 1 = b, 0.5 = halfway). Every frame, <code>z = lerp(z, target, 0.1)</code> glides z smoothly to target: great for smooth zooms, cameras and health bars.'],
@@ -1694,8 +1759,8 @@ GP13  →  BL (backlight)
   const mpLive = () => !!(mpSess && mpSess.active && mpSess.connectedCount > 0);
   function mpStatus(msg, cls) { const e = $('#mpStatus'); e.textContent = msg || ''; e.className = 'small ' + (cls || ''); }
   // the project without its code (to see if anything besides typing changed)
-  const mpMeta = () => JSON.stringify(Object.assign({}, P, { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name })) }));
-  const mpProject = () => Object.assign(JSON.parse(JSON.stringify(P)), { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, code: sc.code })) });
+  const mpMeta = () => JSON.stringify(Object.assign({}, P, { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, blocks: sc.blocks })) }));
+  const mpProject = () => Object.assign(JSON.parse(JSON.stringify(P)), { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, code: sc.code, blocks: sc.blocks })) });
 
   mpHook = () => {
     if (!mpLive() || mpApplying) return;
@@ -1763,7 +1828,21 @@ GP13  →  BL (backlight)
   function mpApplyMeta(p) {
     mpApplying = true;
     const was = P.scripts[curScript];
-    const scripts = p.scripts.map(rs => { const loc = scriptById(rs.id); if (loc) { loc.name = rs.name; return loc; } return { id: rs.id, name: rs.name, code: rs.code || '' }; });
+    let reloadBlocks = false;
+    const scripts = p.scripts.map(rs => {
+      const loc = scriptById(rs.id);
+      if (loc) {
+        loc.name = rs.name;
+        // block scripts: take their blocks (whole) when they changed
+        if (rs.blocks && JSON.stringify(rs.blocks) !== JSON.stringify(loc.blocks)) {
+          loc.blocks = rs.blocks; loc.code = rs.code || loc.code;
+          const d = docs.get(loc); if (d) d.setValue(loc.code);
+          if (loc === blocksShown) reloadBlocks = true;
+        }
+        return loc;
+      }
+      return Object.assign({ id: rs.id, name: rs.name, code: rs.code || '' }, rs.blocks ? { blocks: rs.blocks } : {});
+    });
     const q = normalize(Object.assign({}, p, { scripts: [] }));
     P.maps = q.maps; P.solid = q.solid; P.sprites = q.sprites; P.palette = q.palette; P.game = q.game; P.hardware = q.hardware; P.transparent = q.transparent; P.name = q.name;
     P.scripts = scripts;
@@ -1778,6 +1857,7 @@ GP13  →  BL (backlight)
     if (!running) setupScreen();
     mpLastMeta = mpMeta();
     mpApplying = false;
+    if (reloadBlocks && view === 'script') { blocksShown = null; openScript(curScript); }
     save();
   }
   function mpLoadFull(p) {
@@ -1881,6 +1961,7 @@ GP13  →  BL (backlight)
   // Share copies a link with the whole project packed into it (compressed), so whoever opens it gets
   // your game ready to play and remix. Nothing is uploaded anywhere: it all lives in the link.
   const SITE = 'https://definot.github.io/pilua/';
+  $('#btnGallery').onclick = () => window.open('gallery.html', '_blank');
   $('#btnShare').onclick = async () => {
     try {
       const code = await PFMulti.pack(JSON.parse(JSON.stringify(P)));
@@ -1889,6 +1970,7 @@ GP13  →  BL (backlight)
       try { await navigator.clipboard.writeText(url); } catch (e) { prompt('Copy this link:', url); }
       toast('Link copied!');
       log('share link copied (' + url.length + ' characters). Whoever opens it gets "' + P.name + '" with all its code, sprites and maps.', 'ok');
+      log('want everyone to play it? open the Gallery and press "+ Add your game".', 'info');
       if (url.length > 2000) log('that link is too long for one Discord message (2000 max): send it as a .txt file, or use Save and send the project file.', 'info');
     } catch (e) { log('could not make a share link: ' + e.message, 'err'); }
   };
@@ -1920,5 +2002,5 @@ GP13  →  BL (backlight)
   openSharedLink();
   serialUI();
   if (!hasCM) log('no internet, so the code editor is plain text for now.', 'info');
-  log('pilua v0.1 ready.', 'info');
+  log('PiLua ' + VERSION + ' ready.', 'info');
 })();

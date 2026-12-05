@@ -969,6 +969,59 @@ def scene(name=None):
     global _scene
     _scene = name
 
+# particles(x, y, [colour], [amount], [speed], [life]): a burst of little dots that fly out, fall and
+# fade. They move and draw by themselves at the end of every frame (where the camera was when they
+# were made). Call draw_particles() in _draw if they should move with the camera / sit under the HUD.
+_parts = []
+_pdrawn = False
+
+def particles(x, y, c=7, n=12, speed=2, life=20):
+    rr = _rand
+    for i in range(int(n)):
+        if len(_parts) >= 240:
+            break
+        a = rr() * 6.2832
+        s = (0.3 + rr() * 0.7) * speed
+        l = int(life * (0.6 + rr() * 0.6)) + 1
+        _parts.append([x, y, _math.cos(a) * s, _math.sin(a) * s - speed * 0.3, l, l, int(c) & 15, _cx, _cy])
+
+def _pstep(world):
+    global _parts
+    keep = []
+    fb = _fbuf
+    for p in _parts:
+        p[0] += p[2]
+        p[1] += p[3]
+        p[3] += 0.12
+        p[2] *= 0.97
+        p[4] -= 1
+        if p[4] <= 0:
+            continue
+        keep.append(p)
+        if world:
+            x = int(p[0]) - _cx
+            y = int(p[1]) - _cy
+        else:
+            x = int(p[0]) - p[7]
+            y = int(p[1]) - p[8]
+        if p[4] * 2 > p[5]:
+            fb.fill_rect(x, y, 2, 2, _pal[p[6]])
+        else:
+            fb.pixel(x, y, _pal[p[6]])
+    _parts = keep
+
+def draw_particles():
+    global _pdrawn
+    _pdrawn = True
+    if _parts:
+        _pstep(True)
+
+def _pend():
+    global _pdrawn
+    if _parts and not _pdrawn:
+        _pstep(False)
+    _pdrawn = False
+
 def map_(name, x=0, y=0):
     w, h, t, cells = _mapget(name)
     x = int(x)
@@ -1875,6 +1928,7 @@ def run(g):
                     upd()
                 if drw:
                     drw()
+                _pend()
                 _show()
                 oom = 0
             except MemoryError:

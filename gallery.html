@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiLua game gallery</title>
+<link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
+<link rel="stylesheet" href="css/gallery.css?v=71">
+</head>
+<body>
+<header class="gtop">
+  <a class="gbrand" href="./"><img src="assets/logo.svg" alt=""> PiLua</a>
+  <h1>Game gallery</h1>
+  <div class="gspacer"></div>
+  <button id="addGame" class="gbtn primary">+ Add your game</button>
+  <a class="gbtn" href="./">Open the editor</a>
+</header>
+<main>
+  <p class="gintro">Games made with PiLua. <b>Play</b> them right here, or <b>Open in PiLua</b> to see how they work and change them. Opening one never touches your own project: it's kept as a backup.</p>
+  <div id="grid" class="ggrid"><p class="gmuted">Loading games...</p></div>
+</main>
+
+<!-- the player -->
+<div id="player" class="gmodal" hidden>
+  <div class="gplay">
+    <div class="gplayhead"><b id="playTitle"></b><span id="playBy" class="gmuted"></span><div class="gspacer"></div>
+      <a id="playOpen" class="gbtn" href="#">Open in PiLua</a><button id="playClose" class="gbtn">Close</button></div>
+    <canvas id="playScreen"></canvas>
+    <p class="gkeys">Keys: <kbd>arrows</kbd> move, <kbd>Z</kbd> = A, <kbd>X</kbd> = B, <kbd>A</kbd> = X, <kbd>S</kbd> = Y, <kbd>Space</kbd> = BOOTSEL. Mouse works too.</p>
+    <pre id="playLog" class="glog"></pre>
+  </div>
+</div>
+
+<!-- add your game -->
+<div id="adder" class="gmodal" hidden>
+  <form id="addForm" class="gadd">
+    <h2>Add your game to the gallery</h2>
+    <p class="gmuted">In PiLua press <b>Share</b> to copy your game's link, then paste it here. Your game gets sent for checking and shows up here once it's added.</p>
+    <label>Game name <input id="fTitle" required maxlength="40" placeholder="Coin Collector"></label>
+    <label>Made by (a nickname, not your real name) <input id="fBy" required maxlength="30" placeholder="coolcoder"></label>
+    <label>What is it? <input id="fAbout" maxlength="120" placeholder="Collect coins before the timer runs out!"></label>
+    <label>The share link <textarea id="fLink" required rows="3" placeholder="https://definot.github.io/pilua/#p=PILUA-..."></textarea></label>
+    <p id="fMsg" class="gmuted"></p>
+    <div class="grow"><div class="gspacer"></div><button type="button" id="addCancel" class="gbtn">Cancel</button><button class="gbtn primary">Send it</button></div>
+    <p class="gsmall">Sending opens a GitHub page (you need a free GitHub account, or ask a grown-up). Never put your real name, address or school in a game.</p>
+  </form>
+</div>
+
+<script src="js/font.js?v=71"></script>
+<script src="js/lua_parser.js?v=71"></script>
+<script src="js/transpiler.js?v=71"></script>
+<script src="js/runtime_js.js?v=71"></script>
+<script src="js/sample.js?v=71"></script>
+<script src="js/export.js?v=71"></script>
+<script src="js/multiplayer.js?v=71"></script>
+<script src="js/gallery.js?v=71"></script>
+</body>
+</html>

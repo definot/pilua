@@ -294,3 +294,27 @@ li.CodeMirror-hint-active .hint-desc { color: #dbe6ff; }
 .xbox .x-pal span { font: 9px var(--mono); color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; text-align: center; border-radius: 2px; padding: 2px 0; }
 .xbox .x-spr { display: block; margin-top: 6px; image-rendering: pixelated; background: repeating-conic-gradient(#2c2f36 0 25%, #1f2126 0 50%) 0 0 / 8px 8px; border-radius: 3px; }
 .x-hover { background: rgba(97, 175, 239, .18); border-radius: 2px; }
+
+/* VPiLua blocks */
+.folder .mini + .mini { margin-left: 0; }
+.folder .mini .ico { vertical-align: -1px; }
+.vbadge { font: 700 11px var(--mono); color: #fff; background: #c8372d; padding: 2px 8px; border-radius: 2px; box-shadow: 2px 2px 0 #2563eb; }
+.blockshost { flex: 1; min-height: 0; display: flex; }
+.blockshost[hidden], .codehost[hidden] { display: none; }
+#blocklyDiv { flex: 1; min-width: 0; position: relative; }
+.blocksloading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); padding: 20px; text-align: center; }
+.blocksloading[hidden] { display: none; }
+.blua { width: 300px; border-left: 1px solid var(--line2); display: flex; flex-direction: column; background: #17181c; }
+.blua[hidden] { display: none; }
+.bluahead { padding: 6px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line2); }
+#bluaCode { flex: 1; margin: 0; overflow: auto; font: 11.5px/1.5 var(--mono); color: #c9ced8; padding: 6px 0; counter-reset: ln; }
+#bluaCode div { padding: 0 8px 0 0; white-space: pre; }
+#bluaCode div::before { content: attr(data-n); display: inline-block; width: 30px; margin-right: 8px; text-align: right; color: #4f545f; }
+#bluaCode div.bad { background: rgba(229, 83, 75, .25); }
+.blocklyToolboxDiv { padding-top: 6px; }
+.blocklyTreeLabel { font-family: var(--mono); font-size: 12px; }
+/* VPiLua's own look: square pixel-style blocks with a dark outline */
+#blocklyDiv .blocklyPath { stroke: rgba(0, 0, 0, .55) !important; stroke-width: 1.5px; }
+#blocklyDiv .blocklyText { letter-spacing: .2px; }
+#blocklyDiv .blocklyTreeRow { border-radius: 0; height: 26px; line-height: 26px; }
+#blocklyDiv .blocklyToolboxCategory .blocklyTreeRowContentContainer { padding-left: 4px; }

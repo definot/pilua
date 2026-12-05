@@ -1,0 +1,47 @@
+:root { --bg: #15161a; --panel: #1d1f24; --raise: #262930; --line: #30333b; --text: #e6e8ec; --muted: #9aa0ab; --accent: #3b82f6; --ui: Inter, "Segoe UI", system-ui, sans-serif; --mono: "JetBrains Mono", Consolas, monospace; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 var(--ui); }
+a { color: inherit; }
+.gtop { display: flex; align-items: center; gap: 14px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+.gbrand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; text-decoration: none; }
+.gbrand img { width: 26px; height: 26px; image-rendering: pixelated; }
+.gtop h1 { font-size: 16px; font-weight: 600; color: var(--muted); margin: 0; }
+.gspacer { flex: 1; }
+.gbtn { display: inline-block; font: 600 13px var(--ui); padding: 7px 14px; border-radius: 7px; border: 1px solid var(--line); background: var(--raise); color: var(--text); cursor: pointer; text-decoration: none; }
+.gbtn:hover { border-color: #4a4e58; background: #2e3139; }
+.gbtn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.gbtn.primary:hover { background: #2f6fde; }
+main { max-width: 1200px; margin: 0 auto; padding: 18px 24px 60px; }
+.gintro { color: var(--muted); margin: 4px 0 20px; }
+.gintro b { color: var(--text); }
+.gmuted { color: var(--muted); }
+.ggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 18px; }
+.gcard { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; transition: transform .12s, border-color .12s; }
+.gcard:hover { transform: translateY(-2px); border-color: #454955; }
+.gthumb { background: #0b0b14; display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9; color: var(--muted); }
+.gthumb canvas { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+.gthumb.gerr::after { content: "(can't show a picture)"; }
+.gbody { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 2px; flex: 1; }
+.gbody b { font-size: 15px; }
+.gby { color: var(--muted); font-size: 12.5px; }
+.gtag { font: 700 10.5px var(--mono); color: #fff; background: #c8372d; padding: 1px 6px; border-radius: 2px; margin-left: 4px; box-shadow: 2px 2px 0 #2563eb; }
+.gbody p { margin: 6px 0 12px; color: #c9ced8; font-size: 13px; flex: 1; }
+.grow { display: flex; gap: 8px; align-items: center; }
+.gmodal { position: fixed; inset: 0; background: rgba(0, 0, 0, .7); display: flex; align-items: center; justify-content: center; z-index: 20; padding: 20px; }
+.gmodal[hidden] { display: none; }
+.gplay { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; max-width: 100%; }
+.gplayhead { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.gplayhead b { font-size: 16px; }
+#playScreen { display: block; margin: 0 auto; image-rendering: pixelated; background: #000; border-radius: 4px; }
+.gkeys { color: var(--muted); font-size: 12px; margin: 8px 0 0; text-align: center; }
+kbd { font: 11px var(--mono); background: var(--raise); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--text); }
+.glog { margin: 8px 0 0; max-height: 80px; overflow: auto; font: 12px var(--mono); color: #b9bec8; }
+.glog:empty { display: none; }
+.glog .err { color: #ff7b72; }
+.gadd { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; width: 480px; max-width: 100%; display: flex; flex-direction: column; gap: 10px; }
+.gadd h2 { margin: 0; font-size: 18px; }
+.gadd p { margin: 0; }
+.gadd label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.gadd input, .gadd textarea { font: 13px var(--ui); background: #121316; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+.gadd textarea { font-family: var(--mono); font-size: 11.5px; resize: vertical; }
+.gsmall { font-size: 11.5px; color: var(--muted); }

@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
-<link rel="stylesheet" href="css/style.css?v=70">
+<link rel="stylesheet" href="css/style.css?v=71">
 </head>
 <body>
 <div class="menubar" id="menubar">
@@ -36,6 +36,7 @@
   <span class="sep"></span>
   <span id="mpPlayers" class="mpplayers"></span>
   <button id="btnShare" title="Copy a link that opens this whole project (code, sprites, maps) on the PiLua website">Share</button>
+  <button id="btnGallery" title="Play games other people made with PiLua, and add yours">Gallery</button>
   <button id="btnMulti" title="Code together with friends on other computers"><i class="ico" data-i="users"></i> Multiplayer</button>
   <input type="file" id="fileOpen" accept=".json" hidden>
 </header>
@@ -45,7 +46,7 @@
     <div class="treehead">Resources</div>
     <div class="folder" data-folder="sprites"><span class="tw"></span><i class="ico" data-i="folder"></i>Sprites<button class="mini" id="addSprite" title="Create sprite">+</button></div>
     <ul id="spriteList" class="reslist"></ul>
-    <div class="folder" data-folder="scripts"><span class="tw"></span><i class="ico" data-i="folder"></i>Scripts<button class="mini" id="addScript" title="Create script">+</button></div>
+    <div class="folder" data-folder="scripts"><span class="tw"></span><i class="ico" data-i="folder"></i>Scripts<button class="mini" id="addBlocks" title="Create a VPiLua block script (drag blocks, like Scratch)"><i class="ico" data-i="blocks"></i></button><button class="mini" id="addScript" title="Create script">+</button></div>
     <ul id="scriptList" class="reslist"></ul>
     <div class="folder" data-folder="maps"><span class="tw"></span><i class="ico" data-i="folder"></i>Maps<button class="mini" id="addMap" title="Create map">+</button></div>
     <ul id="mapList" class="reslist"></ul>
@@ -161,12 +162,19 @@
       <div class="toolbar">
         <label>Script <input id="scriptName" class="w140" spellcheck="false"></label>
         <span class="small muted">runs in list order</span>
+        <span class="vbadge blkonly" hidden>VPiLua blocks</span>
         <div class="spacer"></div>
+        <button id="bluaToggle" class="blkonly" hidden title="See the Lua code your blocks make">Show the Lua</button>
+        <button id="blocksToCode" class="blkonly" hidden title="Turn the blocks into Lua code you can type">Turn into code</button>
         <button id="scriptUp" title="Move up">&#9650;</button>
         <button id="scriptDown" title="Move down">&#9660;</button>
         <button id="scriptDel" class="danger">Delete</button>
       </div>
       <div id="codeHost" class="codehost"></div>
+      <div id="blocksHost" class="blockshost" hidden>
+        <div id="blocklyDiv"><div id="blocksLoading" class="blocksloading">Loading the blocks...</div></div>
+        <div id="bluaPanel" class="blua" hidden><div class="bluahead">The Lua your blocks make</div><pre id="bluaCode"></pre></div>
+      </div>
     </section>
 
     <!-- Hardware -->
@@ -275,19 +283,20 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
-<script src="js/icons.js?v=70"></script>
-<script src="js/lua_parser.js?v=70"></script>
-<script src="js/transpiler.js?v=70"></script>
-<script src="js/font.js?v=70"></script>
-<script src="js/runtime_js.js?v=70"></script>
-<script src="js/runtime_py.js?v=70"></script>
-<script src="js/export.js?v=70"></script>
-<script src="js/sample.js?v=70"></script>
-<script src="js/examples.js?v=70"></script>
-<script src="js/hints.js?v=70"></script>
-<script src="js/friendly.js?v=70"></script>
-<script src="js/explain.js?v=70"></script>
-<script src="js/multiplayer.js?v=70"></script>
-<script src="js/app.js?v=70"></script>
+<script src="js/icons.js?v=71"></script>
+<script src="js/lua_parser.js?v=71"></script>
+<script src="js/transpiler.js?v=71"></script>
+<script src="js/font.js?v=71"></script>
+<script src="js/runtime_js.js?v=71"></script>
+<script src="js/runtime_py.js?v=71"></script>
+<script src="js/export.js?v=71"></script>
+<script src="js/sample.js?v=71"></script>
+<script src="js/examples.js?v=71"></script>
+<script src="js/hints.js?v=71"></script>
+<script src="js/friendly.js?v=71"></script>
+<script src="js/explain.js?v=71"></script>
+<script src="js/blocks.js?v=71"></script>
+<script src="js/multiplayer.js?v=71"></script>
+<script src="js/app.js?v=71"></script>
 </body>
 </html>

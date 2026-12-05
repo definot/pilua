@@ -242,6 +242,7 @@
       this.maps = new Map();           // maps from the map editor (load_maps)
       this.solid = new Set();          // sprite numbers (+1) that are solid
       this.scene = null; this.fol = null;
+      this.parts = []; this.pdrawn = false;      // particles
       this.snd = { end: 0, q: [], ctx: null, osc: null, gain: null };   // beep / tune   // scroll wheel: steps collected since the last frame / this frame's steps
       this.t0 = performance.now();
       this.log = opts.log || console.log;
@@ -371,6 +372,29 @@
         // sound (in the preview: through the computer's speakers)
         beep: (note, ms = 150, vol = 50) => M.sndBeep(note, ms, vol),
         tune: (notes, ms = 150, vol = 50) => M.sndTune(tostring(notes), ms, vol),
+        // particles: a burst of dots that fly out, fall and fade (moved and drawn at the end of the frame)
+        particles: (x, y, c = 7, n = 12, speed = 2, life = 20) => {
+          for (let i = 0; i < Math.floor(n); i++) {
+            if (M.parts.length >= 240) break;
+            const a = rand() * 6.2832, s = (0.3 + rand() * 0.7) * speed, l = Math.floor(life * (0.6 + rand() * 0.6)) + 1;
+            M.parts.push([x, y, Math.cos(a) * s, Math.sin(a) * s - speed * 0.3, l, l, F(c) & 15, M.cx, M.cy]);
+          }
+        },
+        draw_particles: () => { M.pdrawn = true; if (M.parts.length) M.pstep(true); },
+        _pinit: (() => {
+          M.pstep = (world) => {
+            const keep = [];
+            for (const p of M.parts) {
+              p[0] += p[2]; p[1] += p[3]; p[3] += 0.12; p[2] *= 0.97; p[4]--;
+              if (p[4] <= 0) continue;
+              keep.push(p);
+              const x = Math.floor(p[0]) - (world ? M.cx : p[7]), y = Math.floor(p[1]) - (world ? M.cy : p[8]);
+              if (p[4] * 2 > p[5]) M.fillRect(x, y, 2, 2, col(p[6])); else M.px(x, y, col(p[6]));
+            }
+            M.parts = keep;
+          };
+          M.endFrame = () => { if (M.parts.length && !M.pdrawn) M.pstep(false); M.pdrawn = false; };
+        })(),
         // solid tiles, move_and_collide, follow, scene (the same rules as on the Pico)
         solid_at: (name, x, y) => { const m = M.maps.get(name); if (!m) err('unknown map ' + tostring(name)); return M.hitBox(m, x, y, x + 1, y + 1); },
         move_and_collide: (name, x, y, dx, dy, bw, bh) => {

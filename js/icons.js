@@ -8,6 +8,7 @@
     script: ['.kkkkk..', '.kwwwkk.', '.kwbbwkk', '.kwwwwwk', '.kwbbbwk', '.kwwwwwk', '.kwbbwwk', '.kkkkkkk'],
     py: ['.kkkkk..', '.kwwwkk.', '.kbbwwkk', '.kbwyywk', '.kwwyywk', '.kwwwwwk', '.kwyybwk', '.kkkkkkk'],
     book: ['.kkkkkk.', 'kbbbbbbk', 'kbwwwwbk', 'kbbbbbbk', 'kbbbbbbk', 'kbbbbbbk', 'kwwwwwwk', '.kkkkkk.'],
+    blocks: ['........', 'yyyy....', 'yyyyyyk.', '.bbbbbb.', '.bbbbbbb', 'gggggg..', 'gggggg..', '........'],
     map: ['kkkkkkkk', 'kgggbbbk', 'kgnngbbk', 'kgggggbk', 'kbbgnngk', 'kbbgggyk', 'kbgggyyk', 'kkkkkkkk'],
     users: ['........', '.ww..dd.', '.ww..dd.', '........', 'wwwwdddd', 'wwwwdddd', 'wwwwdddd', '........'],
     play: ['..w.....', '..ww....', '..www...', '..wwww..', '..wwww..', '..www...', '..ww....', '..w.....'],

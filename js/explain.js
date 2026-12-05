@@ -76,6 +76,8 @@
     scene: ['Switches to another part of your game: scene("menu") runs menu_update and menu_draw from now on.', 'scene("game_over")'],
     camera: ['Moves everything drawn after it. camera() with nothing puts it back.', 'camera(px - 80, 0)'],
     zoom: ['Zooms in on the screen. zoom(1) is normal.', 'zoom(2, px, py)'],
+    particles: ['A burst of little dots that fly out, fall and fade. Great for explosions, sparkles and coins.', 'particles(x, y, 10, 20, 3)'],
+    draw_particles: ['Draws the particles right now, using the camera, so they stay in the world when the camera moves.', null],
     beep: ['Plays a note on the buzzer.', 'beep("C5", 100)'],
     tune: ['Plays a little melody.', 'tune("C4 E4 G4 C5:2", 150)'],
     save_data: ['Remembers a value even after the Pico is turned off.', 'save_data("best", score)'],
