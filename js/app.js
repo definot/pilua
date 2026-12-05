@@ -1797,7 +1797,7 @@ GP13  →  BL (backlight)
   // ------------------------------------------------------------------ boot
   function loadProject(p) {
     stopGame(true);
-    P = p; docs.clear(); undo.clear(); curSprite = 0; curScript = 0; tabs = []; selected = null;
+    P = normalize(p); docs.clear(); undo.clear(); curSprite = 0; curScript = 0; tabs = []; selected = null;
     $('#projName').value = P.name;
     save(); setupScreen();
     const m = P.scripts.findIndex(s => s.name === 'main');
