@@ -21,6 +21,12 @@
     p.palette = p.palette && p.palette.length === 16 ? p.palette : d.palette;
     p.sprites = (p.sprites || []).map(prepSprite);
     p.scripts = Array.isArray(p.scripts) ? p.scripts : d.scripts;
+    // the old VPiLua blocks and the first node graphs (with value wires) can't be opened any more:
+    // they stay as the Lua code they made, so nothing is lost
+    for (const sc of p.scripts) {
+      if (sc.blocks) delete sc.blocks;
+      if (sc.graph && sc.graph.ver !== 2 && Array.isArray(sc.graph.nodes) && sc.graph.nodes.length) delete sc.graph;
+    }
     p.maps = Array.isArray(p.maps) ? p.maps : [];
     p.solid = Array.isArray(p.solid) ? p.solid : [];
     const hadScale = p.game && p.game.scale;
@@ -147,15 +153,11 @@
   const cleanName = (s, fallback) => (s || '').trim().replace(/[^A-Za-z0-9_\-]/g, '_') || fallback;
   function uniqueName(list, base) { let n = base, i = 1; while (list.some(r => r.name === n)) n = base + '_' + (i++); return n; }
   function createSprite() { addSprite(); selected = { kind: 'sprite', obj: P.sprites[curSprite] }; show('sprite'); }
-  const scriptFile = (s) => s.name + (s.blocks || s.graph ? '.vpilua' : '.lua');
-  const scriptIcon = (s) => s.graph ? 'graph' : s.blocks ? 'blocks' : 'script';
-  // VPiLua: a script made of blocks (blocks.js). Its Lua is made from the blocks.
+  const scriptFile = (s) => s.name + (s.graph ? '.vpilua' : '.lua');
+  const scriptIcon = (s) => s.graph ? 'graph' : 'script';
+  // VPiLua: a script made of nodes and wires (graph.js). Its Lua is made from the nodes.
   function createGraphScript() {
     P.scripts.push({ name: uniqueName(P.scripts, P.scripts.length ? 'nodes' : 'main'), code: '', graph: {} });
-    save(); selected = { kind: 'script', obj: P.scripts[P.scripts.length - 1] }; openScript(P.scripts.length - 1);
-  }
-  function createBlockScript() {
-    P.scripts.push({ name: uniqueName(P.scripts, P.scripts.length ? 'blocks' : 'main'), code: '', blocks: {} });
     save(); selected = { kind: 'script', obj: P.scripts[P.scripts.length - 1] }; openScript(P.scripts.length - 1);
   }
   function createScript() {
@@ -189,7 +191,7 @@
       curSprite = i + 1; save(); show('sprite');
     } else {
       const i = P.scripts.indexOf(obj);
-      P.scripts.splice(i + 1, 0, Object.assign({ name: uniqueName(P.scripts, obj.name + '_copy'), code: obj.code }, obj.blocks ? { blocks: JSON.parse(JSON.stringify(obj.blocks)) } : {}, obj.graph ? { graph: JSON.parse(JSON.stringify(obj.graph)) } : {}));
+      P.scripts.splice(i + 1, 0, Object.assign({ name: uniqueName(P.scripts, obj.name + '_copy'), code: obj.code }, obj.graph ? { graph: JSON.parse(JSON.stringify(obj.graph)) } : {}));
       save(); openScript(i + 1);
     }
   }
@@ -285,7 +287,7 @@
       '-',
       ...PFExamples.map(ex => ({ label: 'Example: ' + ex.title, fn: () => addExample(ex) })),
       '-',
-      { label: 'About PiLua', fn: () => alert('PiLua ' + VERSION + '\nMake games in Lua (or with VPiLua blocks), play them on a Raspberry Pi Pico.') },
+      { label: 'About PiLua', fn: () => alert('PiLua ' + VERSION + '\nMake games in Lua (or with VPiLua nodes), play them on a Raspberry Pi Pico.') },
     ],
   };
   $$('.mtitle').forEach(m => {
@@ -447,13 +449,10 @@
     clearErrLine();
     editor.swapDoc(docFor(s));
     $('#scriptName').value = s.name;
-    const isB = !!s.blocks, isG = !!s.graph;
-    $('#codeHost').hidden = isB || isG; $('#blocksHost').hidden = !(isB || isG);
-    $('#blocklyDiv').hidden = !isB; $('#graphHost').hidden = !isG;
-    $$('.blkonly').forEach(e => { e.hidden = !(isB || isG); });
-    $('.vbadge').textContent = isG ? 'VPiLua nodes' : 'VPiLua blocks';
+    const isG = !!s.graph;
+    $('#codeHost').hidden = isG; $('#blocksHost').hidden = !isG;
+    $$('.blkonly').forEach(e => { e.hidden = !isG; });
     show('script');
-    if (isB) openBlocks(s);
     if (isG) openGraph(s);
     if (line) {
       setTimeout(() => {
@@ -472,13 +471,7 @@
     const s = P.scripts[curScript]; s.name = e.target.value.replace(/[^A-Za-z0-9_\-]/g, '') || 'script'; renderLists(); save(); renderTabs();
   };
   $('#addScript').onclick = () => createScript();
-  $('#addBlocks').onclick = (e) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    openMenu(r.left, r.bottom + 4, [
-      { label: 'Node graph (nodes + wires, Unreal style)', fn: createGraphScript },
-      { label: 'Action list (blocks, GameMaker style)', fn: createBlockScript },
-    ]);
-  };
+  $('#addBlocks').onclick = () => createGraphScript();
   // what VPiLua editors do when their script changes
   function vpChanged(sc) {
     const d = docs.get(sc);
@@ -492,8 +485,7 @@
     });
     renderBlockLua(s);
   }
-  // ---- the block editor
-  let blocksShown = null, blocksOpening = null;
+  // the Lua the nodes make, shown next to them
   function renderBlockLua(s) {
     const pre = $('#bluaCode'); pre.textContent = '';
     (s.code || '').replace(/\n$/, '').split('\n').forEach((l, i) => {
@@ -502,26 +494,15 @@
       pre.appendChild(d);
     });
   }
-  function openBlocks(s) {
-    if (blocksShown === s && PFBlocks.isLoaded()) { setTimeout(() => PFBlocks.resize(), 0); return blocksOpening; }
-    blocksShown = s;
-    $('#blocksLoading').hidden = PFBlocks.isLoaded();
-    blocksOpening = PFBlocks.open($('#blocklyDiv'), s, {
-      sprites: () => P.sprites.map(x => x.name), maps: () => (P.maps || []).map(m => m.name), palette: () => P.palette,
-      onChange: vpChanged,
-    }).then(() => { $('#blocksLoading').hidden = true; renderBlockLua(s); })
-      .catch((e) => { blocksShown = null; $('#blocksLoading').textContent = 'Could not load the blocks: ' + e.message + '. The first time, PiLua needs the internet to download them.'; log('could not load the blocks: ' + e.message, 'err'); });
-    return blocksOpening;
-  }
   $('#bluaToggle').onclick = () => {
     const p = $('#bluaPanel'); p.hidden = !p.hidden;
     $('#bluaToggle').textContent = p.hidden ? 'Show the Lua' : 'Hide the Lua';
-    setTimeout(() => PFBlocks.resize(), 0);
+    setTimeout(() => PFGraph.refresh(), 0);
   };
   $('#blocksToCode').onclick = () => {
-    const s = P.scripts[curScript]; if (!s || !(s.blocks || s.graph)) return;
-    if (!confirm('Turn "' + s.name + '" into Lua code?\n\nYou can then type it like a normal script, but it can\'t go back to blocks. (Tip: duplicate the script first to keep the blocks too.)')) return;
-    delete s.blocks; delete s.graph; blocksShown = null; docs.delete(s);
+    const s = P.scripts[curScript]; if (!s || !s.graph) return;
+    if (!confirm('Turn "' + s.name + '" into Lua code?\n\nYou can then type it like a normal script, but it can\'t go back to nodes. (Tip: duplicate the script first to keep the nodes too.)')) return;
+    delete s.graph; docs.delete(s);
     save(); openScript(curScript); renderLists(); renderTabs();
     toast(s.name + ' is Lua code now');
   };
@@ -1406,16 +1387,6 @@
         $$('#bluaCode .bad').forEach(e => e.classList.remove('bad'));
         if (row) row.classList.add('bad');
       }, 30);
-    } else if (si >= 0 && P.scripts[si].blocks) {
-      const sc = P.scripts[si];
-      if (P.scripts[curScript] !== sc || view !== 'script') openScript(si);
-      const text = fr ? fr.text.replace(/`/g, '"') + (fr.tip ? '\n\ntry: ' + fr.tip : '') : msg;
-      Promise.resolve(blocksOpening).then(() => {
-        if (!PFBlocks.markError(line, text)) log('   (in the Lua made from the blocks, line ' + line + ')', 'dim');
-        const row = $('#bluaCode').children[line - 1];
-        $$('#bluaCode .bad').forEach(e => e.classList.remove('bad'));
-        if (row) { row.classList.add('bad'); row.scrollIntoView({ block: 'center' }); }
-      });
     } else if (si >= 0) {
       openScript(si, line);
       // a box under the line, in the code, saying what is wrong
@@ -1792,8 +1763,8 @@ GP13  →  BL (backlight)
   const mpLive = () => !!(mpSess && mpSess.active && mpSess.connectedCount > 0);
   function mpStatus(msg, cls) { const e = $('#mpStatus'); e.textContent = msg || ''; e.className = 'small ' + (cls || ''); }
   // the project without its code (to see if anything besides typing changed)
-  const mpMeta = () => JSON.stringify(Object.assign({}, P, { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, blocks: sc.blocks, graph: sc.graph && { nodes: sc.graph.nodes, links: sc.graph.links, vars: sc.graph.vars } })) }));
-  const mpProject = () => Object.assign(JSON.parse(JSON.stringify(P)), { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, code: sc.code, blocks: sc.blocks, graph: sc.graph })) });
+  const mpMeta = () => JSON.stringify(Object.assign({}, P, { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, graph: sc.graph && { ver: sc.graph.ver, nodes: sc.graph.nodes, links: sc.graph.links } })) }));
+  const mpProject = () => Object.assign(JSON.parse(JSON.stringify(P)), { scripts: P.scripts.map(sc => ({ id: sidOf(sc), name: sc.name, code: sc.code, graph: sc.graph })) });
 
   mpHook = () => {
     if (!mpLive() || mpApplying) return;
@@ -1866,21 +1837,16 @@ GP13  →  BL (backlight)
       const loc = scriptById(rs.id);
       if (loc) {
         loc.name = rs.name;
-        // block scripts: take their blocks (whole) when they changed
-        const sameGraph = (a, b) => JSON.stringify(a && [a.nodes, a.links, a.vars]) === JSON.stringify(b && [b.nodes, b.links, b.vars]);
+        // node scripts: take their nodes (whole) when they changed
+        const sameGraph = (a, b) => JSON.stringify(a && [a.nodes, a.links]) === JSON.stringify(b && [b.nodes, b.links]);
         if (rs.graph && !sameGraph(rs.graph, loc.graph)) {
           loc.graph = Object.assign({}, rs.graph, { view: (loc.graph && loc.graph.view) || rs.graph.view }); loc.code = rs.code || loc.code;
           const d = docs.get(loc); if (d) d.setValue(loc.code);
           if (P.scripts[curScript] === loc) reloadBlocks = true;
         }
-        if (rs.blocks && JSON.stringify(rs.blocks) !== JSON.stringify(loc.blocks)) {
-          loc.blocks = rs.blocks; loc.code = rs.code || loc.code;
-          const d = docs.get(loc); if (d) d.setValue(loc.code);
-          if (loc === blocksShown) reloadBlocks = true;
-        }
         return loc;
       }
-      return Object.assign({ id: rs.id, name: rs.name, code: rs.code || '' }, rs.blocks ? { blocks: rs.blocks } : {}, rs.graph ? { graph: rs.graph } : {});
+      return Object.assign({ id: rs.id, name: rs.name, code: rs.code || '' }, rs.graph ? { graph: rs.graph } : {});
     });
     const q = normalize(Object.assign({}, p, { scripts: [] }));
     P.maps = q.maps; P.solid = q.solid; P.sprites = q.sprites; P.palette = q.palette; P.game = q.game; P.hardware = q.hardware; P.transparent = q.transparent; P.name = q.name;
@@ -1896,7 +1862,7 @@ GP13  →  BL (backlight)
     if (!running) setupScreen();
     mpLastMeta = mpMeta();
     mpApplying = false;
-    if (reloadBlocks && view === 'script') { blocksShown = null; openScript(curScript); }
+    if (reloadBlocks && view === 'script') openScript(curScript);
     save();
   }
   function mpLoadFull(p) {

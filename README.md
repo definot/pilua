@@ -11,6 +11,11 @@ Use **Edge or Chrome**: USB upload uses Web Serial, which other browsers don't h
 (`Start PiLua.bat` is an optional alternative that serves it on http://localhost:8123; it needs Python
 and a command window, which Family Safety may block.)
 
+## No code? Use VPiLua nodes
+Click the node button next to **Scripts**. Events (Create, Step, Draw, Button ...) start white wires;
+each wire means "then do this". Type values straight into the nodes: `5`, `x + 2`, `irnd(1, 10)`,
+`mouse_x()`. In text boxes, `{score}` shows a variable. **Show the Lua** shows the code your nodes make.
+
 ## Get a game onto the Pico
 1. Flash **MicroPython 1.20+** for your board (Pico, Pico W, Pico 2, Pico 2 W) from micropython.org.
 2. Wire the display and buttons, then set the pins in **Hardware & display** (presets included for the

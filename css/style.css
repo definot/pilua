@@ -301,9 +301,6 @@ li.CodeMirror-hint-active .hint-desc { color: #dbe6ff; }
 .vbadge { font: 700 11px var(--mono); color: #fff; background: #c8372d; padding: 2px 8px; border-radius: 2px; box-shadow: 2px 2px 0 #2563eb; }
 .blockshost { flex: 1; min-height: 0; display: flex; }
 .blockshost[hidden], .codehost[hidden] { display: none; }
-#blocklyDiv { flex: 1; min-width: 0; position: relative; }
-.blocksloading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); padding: 20px; text-align: center; }
-.blocksloading[hidden] { display: none; }
 .blua { width: 300px; border-left: 1px solid var(--line2); display: flex; flex-direction: column; background: #17181c; }
 .blua[hidden] { display: none; }
 .bluahead { padding: 6px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line2); }
@@ -311,16 +308,9 @@ li.CodeMirror-hint-active .hint-desc { color: #dbe6ff; }
 #bluaCode div { padding: 0 8px 0 0; white-space: pre; }
 #bluaCode div::before { content: attr(data-n); display: inline-block; width: 30px; margin-right: 8px; text-align: right; color: #4f545f; }
 #bluaCode div.bad { background: rgba(229, 83, 75, .25); }
-.blocklyToolboxDiv { padding-top: 6px; }
-.blocklyTreeLabel { font-family: var(--mono); font-size: 12px; }
 /* VPiLua's own look: square pixel-style blocks with a dark outline */
-#blocklyDiv .blocklyPath { stroke: rgba(0, 0, 0, .55) !important; stroke-width: 1.5px; }
-#blocklyDiv .blocklyText { letter-spacing: .2px; }
-#blocklyDiv .blocklyTreeRow { border-radius: 0; height: 26px; line-height: 26px; }
-#blocklyDiv .blocklyToolboxCategory .blocklyTreeRowContentContainer { padding-left: 4px; }
 
 /* ---------------- VPiLua node graph (Unreal Blueprint look, GameMaker-style nodes) ---------------- */
-#blocklyDiv[hidden], #graphHost[hidden] { display: none; }
 #graphHost { flex: 1; min-width: 0; position: relative; overflow: hidden; outline: none; cursor: default; user-select: none;
   background-color: #1f1f21;
   background-image: linear-gradient(#141415 1.5px, transparent 1.5px), linear-gradient(90deg, #141415 1.5px, transparent 1.5px),
@@ -372,6 +362,13 @@ select.ngcol { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; font-weight
 .ngvars b { color: #ddd; margin-right: 3px; }
 .ngvar { font: 11.5px var(--mono); background: #a0522d; color: #fff; border-radius: 4px; padding: 1px 7px; cursor: pointer; }
 .ngvar:hover { filter: brightness(1.2); }
+.nghelp code, .ngvars code { font: 11.5px var(--mono); background: #2a2b30; color: #7bd34a; border: 1px solid #3c3d44; border-radius: 4px; padding: 0 6px; }
+#graphHost[hidden] { display: none; }
+.gnf input.gexpr { color: #9be37a; }
+.gnf input.gtext { color: #f3a6ee; width: 130px; }
+.gnf input.gvar { color: #ffb37a; width: 80px; }
+.gncheck label { color: #9ea2ab; font-size: 11px; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.gncheck input { width: 14px; height: 14px; accent-color: #f0913a; margin: 0; }
 .ngvadd { background: #2a2b30; border: 1px solid #444; color: #ddd; border-radius: 4px; padding: 0 7px; font-size: 12px; cursor: pointer; }
 .ngadd { position: absolute; right: 12px; top: 10px; z-index: 2; background: #2563eb; border: 1px solid #2563eb; color: #fff; font-weight: 700; border-radius: 6px; padding: 4px 11px; cursor: pointer; }
 .nghelp { position: absolute; left: 10px; bottom: 8px; right: 10px; font: 11px var(--ui); color: #6f737c; z-index: 2; pointer-events: none; }
