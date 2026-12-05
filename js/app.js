@@ -409,9 +409,18 @@
   }
   // suggestions while typing (needs the CodeMirror hint addon from the internet)
   if (hasCM && window.PFHints && editor.showHint) PFHints.attach(editor, () => P.sprites.flatMap(s => s.frames.length > 1 ? [s.name, ...s.frames.map((_, k) => s.name + '.' + (k + 1))] : [s.name]), () => P.scripts.map(s => s.code).join('\n'));
+  // point at a word in the code to see what it does (explain.js)
+  if (hasCM && window.PFExplain) PFExplain.attach(editor, {
+    scripts: () => P.scripts, palette: () => P.palette, transparent: () => P.transparent,
+    defaultPalette: PFSample.blankProject().palette,
+    sprite: (n) => P.sprites.find(s => s.name === n), maps: () => (P.maps || []).map(m => m.name),
+    valueOf: (n) => running && game && game.$get ? { known: true, value: game.$get(n) } : null,
+  });
   const pyEditor = makeEditor($('#pyHost'), 'python', true);
   let errLine = null;
-  function clearErrLine() { if (errLine && hasCM) { try { editor.removeLineClass(errLine, 'background', 'cm-error-line'); } catch (e) { } } errLine = null; }
+  let errBox = null;
+  function clearErrBox() { if (errBox) { try { errBox.clear(); } catch (e) { } errBox = null; } }
+  function clearErrLine() { if (errLine && hasCM) { try { editor.removeLineClass(errLine, 'background', 'cm-error-line'); } catch (e) { } } errLine = null; clearErrBox(); }
   function docFor(s) {
     if (!docs.has(s)) docs.set(s, hasCM ? CodeMirror.Doc(s.code, 'lua') : { v: s.code });
     return docs.get(s);
@@ -432,7 +441,8 @@
       }, 10);
     }
   }
-  editor.on('change', () => {
+  editor.on('change', (cm, ch) => {
+    if (errBox && ch && ch.origin !== 'setValue') clearErrLine();   // you started fixing it: hide the error box
     const s = P.scripts[curScript]; if (!s) return;
     s.code = editor.getValue(); save();
   });
@@ -1293,10 +1303,38 @@
     let msg = w.msg;
     if (e instanceof RangeError) msg = 'stack overflow (a function keeps calling itself?)';
     if (e instanceof ReferenceError) msg = msg.replace(/^(\w+) is not defined$/, (m, n) => "undefined variable '" + n.replace(/_$/, '') + "'");
-    log((phase ? phase + ' error' : 'Error') + (w.file ? ' in ' + w.file + ':' + w.line : '') + ': ' + msg, 'err');
-    if (w.file) {
-      const i = P.scripts.findIndex(s => s.name + '.lua' === w.file);
-      if (i >= 0) openScript(i, w.line);
+    // say it in plain English (friendly.js), and keep the real Lua message underneath
+    const si = w.file ? P.scripts.findIndex(s => s.name + '.lua' === w.file) : -1;
+    let fr = null;
+    try {
+      fr = PFFriendly.explain(msg, {
+        line: si >= 0 ? (P.scripts[si].code.split('\n')[w.line - 1] || '') : '',
+        code: P.scripts.map(s => s.code).join('\n'),
+        api: Transpiler.API, sprites: P.sprites.map(s => s.name), maps: (P.maps || []).map(m => m.name),
+        valueOf: (n) => game && game.$get ? { known: true, value: game.$get(n) } : null,
+      });
+    } catch (x) { fr = null; }
+    const line = (fr && fr.line) || w.line;
+    if (fr) {
+      const plain = (t) => t.replace(/`/g, '"');
+      log('Oops! ' + (w.file ? '(' + w.file + ', line ' + line + ') ' : '') + plain(fr.text), 'err');
+      if (fr.tip) log('   try:  ' + fr.tip.replace(/\n/g, '\n         '), 'tip');
+      log('   (' + (phase ? phase + ' error' : 'error') + ': ' + msg + ')', 'dim');
+    } else log((phase ? phase + ' error' : 'Error') + (w.file ? ' in ' + w.file + ':' + w.line : '') + ': ' + msg, 'err');
+    if (si >= 0) {
+      openScript(si, line);
+      // a box under the line, in the code, saying what is wrong
+      if (hasCM) setTimeout(() => {
+        if (curScript !== si) return;
+        const el = document.createElement('div');
+        el.className = 'errbox';
+        const html = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/`([^`]+)`/g, '<code>$1</code>');
+        el.innerHTML = '<b>Oops!</b> ' + (fr ? html(fr.text) : html(msg)) +
+          (fr && fr.tip ? '<div class="errtip">try: <code>' + html(fr.tip) + '</code></div>' : '') +
+          (fr ? '<div class="errlua">Lua says: ' + html(msg) + '</div>' : '');
+        clearErrBox();
+        errBox = editor.addLineWidget(Math.max(0, line - 1), el, { coverGutter: false, noHScroll: true });
+      }, 30);
     }
   }
 

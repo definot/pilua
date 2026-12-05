@@ -367,5 +367,5 @@
     });
   }
 
-  global.PFHints = { attach };
+  global.PFHints = { attach, GLOBALS, SIGS, MEMBERS };
 })(window);

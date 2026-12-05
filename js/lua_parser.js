@@ -161,9 +161,9 @@
         case ';': next(); return null;
         case 'break': next(); return { k: 'Break', ...L };
         case 'goto': err('goto is not supported');
-        case 'do': { next(); const b = block(); expect('end', 'to close do'); return { k: 'Do', body: b, ...L }; }
+        case 'do': { next(); const b = block(); expect('end', "to close 'do' at line " + L.line); return { k: 'Do', body: b, ...L }; }
         case 'while': {
-          next(); const cond = expr(); expect('do'); const b = block(); expect('end', 'to close while');
+          next(); const cond = expr(); expect('do'); const b = block(); expect('end', "to close 'while' at line " + L.line);
           return { k: 'While', cond, body: b, ...L };
         }
         case 'repeat': {
@@ -181,7 +181,7 @@
             if (accept('else')) { orelse = block(); }
             break;
           }
-          expect('end', 'to close if');
+          expect('end', "to close 'if' at line " + L.line);
           return { k: 'If', clauses, orelse, ...L };
         }
         case 'for': {
@@ -190,14 +190,14 @@
           if (accept('=')) {
             const start = expr(); expect(','); const stop = expr();
             let step = null; if (accept(',')) step = expr();
-            expect('do'); const b = block(); expect('end', 'to close for');
+            expect('do'); const b = block(); expect('end', "to close 'for' at line " + L.line);
             return { k: 'NumFor', v: n1, start, stop, step, body: b, ...L };
           }
           const names = [n1];
           while (accept(',')) names.push(name());
           expect('in');
           const iter = exprList();
-          expect('do'); const b = block(); expect('end', 'to close for');
+          expect('do'); const b = block(); expect('end', "to close 'for' at line " + L.line);
           return { k: 'GenFor', names, iter, body: b, ...L };
         }
         case 'function': {
@@ -269,7 +269,7 @@
       }
       expect(')');
       const b = block();
-      expect('end', 'to close function');
+      expect('end', "to close 'function' at line " + L.line);
       return { k: 'Function', params, body: b, line: L.line, file };
     }
 
