@@ -1456,7 +1456,7 @@ function draw_bg()
       local l = 2 + w.d * 0.12 * sp
       line(cx + w.c * w.d, cy + w.s * w.d, cx + w.c * (w.d + l), cy + w.s * (w.d + l), 7)
     end
-  else
+  elseif world == 1 then             -- (Miami / LA draw their own sky)
     local tw = flr(t * 5)
     for i = 1, #stars do             -- twinkling stars
       if (i + tw) % 3 ~= 0 then pset(stars[i].x, stars[i].y, 6) end

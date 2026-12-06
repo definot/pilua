@@ -12,6 +12,9 @@ import gc as _gc
 import sys as _sys
 from machine import Pin as _Pin, SPI as _SPI, ADC as _ADC, PWM as _PWM
 _ESP = _sys.platform == 'esp32'     # the same engine also runs on ESP32 boards
+_MX = _sys.platform == 'mimxrt'     # ... and on the Teensy 4.0 / 4.1 (NXP i.MX RT)
+# Teensy pins have names ('D13'); PiLua uses the numbers printed on the board
+_pn = (lambda n: 'D%d' % n if isinstance(n, int) else n) if _MX else (lambda n: n)
 
 SCREEN_W = 128
 SCREEN_H = 128
@@ -63,13 +66,16 @@ class _TFT:
     def respi(s):
         # (re)create the SPI bus; needed again after the clock speed changes
         c = s.c
-        s.spi = _SPI(c['spi'], baudrate=c['baud'], polarity=0, phase=0, sck=_Pin(c['sck']), mosi=_Pin(c['mosi']))
+        if _MX:
+            s.spi = _SPI(c['spi'], baudrate=c['baud'], polarity=0, phase=0)
+        else:
+            s.spi = _SPI(c['spi'], baudrate=c['baud'], polarity=0, phase=0, sck=_Pin(_pn(c['sck'])), mosi=_Pin(_pn(c['mosi'])))
         # the SPI bus also grabs its default receive pin (GP16 on SPI0, GP12 on SPI1), which is
         # often wired to DC or CS - so always take DC and CS back as plain output pins afterwards
-        s.cs = _Pin(c['cs'], _Pin.OUT, value=1)
-        s.dc = _Pin(c['dc'], _Pin.OUT, value=0)
+        s.cs = _Pin(_pn(c['cs']), _Pin.OUT, value=1)
+        s.dc = _Pin(_pn(c['dc']), _Pin.OUT, value=0)
         if c.get('rst') is not None:
-            _Pin(c['rst'], _Pin.OUT, value=1)
+            _Pin(_pn(c['rst']), _Pin.OUT, value=1)
 
     def __init__(s, c):
         s.c = c
@@ -77,9 +83,9 @@ class _TFT:
         s.ox = c.get('offx', 0)
         s.oy = c.get('offy', 0)
         if c.get('bl') is not None:
-            _Pin(c['bl'], _Pin.OUT, value=1)
+            _Pin(_pn(c['bl']), _Pin.OUT, value=1)
         if c.get('rst') is not None:
-            r = _Pin(c['rst'], _Pin.OUT, value=1)
+            r = _Pin(_pn(c['rst']), _Pin.OUT, value=1)
             _time.sleep_ms(5)
             r(0)
             _time.sleep_ms(20)
@@ -409,7 +415,7 @@ def setup(cfg, bufs=None):
             pass  # then frames are sent on this core, as before
     for name in ('left', 'right', 'up', 'down', 'a', 'b', 'x', 'y'):
         p = cfg['buttons'].get(name)
-        _pins.append(_Pin(p, _Pin.IN, _Pin.PULL_UP) if p is not None else None)
+        _pins.append(_Pin(_pn(p), _Pin.IN, _Pin.PULL_UP) if p is not None else None)
     # button("bootsel"): the white button on the Pico itself, no wiring needed
     try:
         import rp2
@@ -418,7 +424,7 @@ def setup(cfg, bufs=None):
         _bootsel = None
     if _ESP:
         # on an ESP32 board, button("bootsel") is the BOOT button (GPIO0)
-        bp = _Pin(0, _Pin.IN, _Pin.PULL_UP)
+        bp = _Pin(_pn(0), _Pin.IN, _Pin.PULL_UP)
         _bootsel = lambda: bp.value() == 0
     try:
         if cfg.get('sprites', 'sprites.bin'):
@@ -436,7 +442,7 @@ def setup(cfg, bufs=None):
     _bz_pin = cfg.get('buzzer')        # beep() / tune(): the buzzer's pin (None = no buzzer)
     # RGB LED pin for neopixel(): GP23 on a YD-RP2040, GPIO48 on most ESP32-S3 boards
     # (a plain ESP32 has none, and GPIO23 is its screen's MOSI there)
-    _mobj['np_pin'] = cfg.get('neopixel', (48 if 'S3' in getattr(_sys.implementation, '_machine', '') else None) if _ESP else 23)
+    _mobj['np_pin'] = cfg.get('neopixel', (48 if 'S3' in getattr(_sys.implementation, '_machine', '') else None) if _ESP else None if _MX else 23)
     _t0 = _time.ticks_ms()
     _gc.collect()
 
@@ -573,12 +579,22 @@ def _mouse_setup(cfg):
     rx = cfg.get('mouse_rx')
     if rx is None:
         return
+    from machine import UART
+    if _MX:
+        uid = {0: 1, 7: 2, 15: 3, 16: 4, 21: 5, 25: 6, 28: 7, 34: 8}.get(rx)
+        if uid is None:
+            print('mouse: pin %d is not a UART RX pin (use 0, 7, 15, 16, 21, 25, 28 or 34)' % rx)
+            return
+        try:
+            _muart = UART(uid, baudrate=115200, rxbuf=256)
+        except TypeError:
+            _muart = UART(uid, baudrate=115200)
+        return
     uid = 0 if rx in (1, 13, 17, 29) else 1 if rx in (5, 9, 21, 25) else None
     if uid is None:
         print('mouse: GP%d is not a UART RX pin (use GP1, 13, 17, 29, 5, 9, 21 or 25)' % rx)
         return
-    from machine import UART
-    _muart = UART(uid, baudrate=115200, rx=_Pin(rx), rxbuf=256)
+    _muart = UART(uid, baudrate=115200, rx=_Pin(_pn(rx)), rxbuf=256)
 
 def _mpoll_usb():
     global _mx, _my, _mnow, _mprev, _mwheel
@@ -832,7 +848,7 @@ def _bz_on(hz, vol):
             print('beep / tune: set a buzzer pin in PiLua (Hardware settings) to hear it')
         return
     if _bz is None:
-        _bz = _PWM(_Pin(_bz_pin))
+        _bz = _PWM(_Pin(_pn(_bz_pin)))
     if hz <= 0:
         _bz.duty_u16(0)
         return
@@ -1546,6 +1562,8 @@ def L_mget(k):
         if hasattr(esp32, 'mcu_temperature'):
             return round(esp32.mcu_temperature(), 1)
         return round((esp32.raw_temperature() - 32) / 1.8, 1)   # older ESP32: reports °F
+    if k == 'temperature' and _MX:
+        return 0                      # MicroPython can't read the Teensy's temperature sensor
     if k == 'temperature':
         a = _mobj.get('temp')
         if a is None:
@@ -1623,7 +1641,7 @@ def neopixel(r=None, g=None, b=None):
         if pin is None:
             return
         import neopixel as _neo
-        np = _mobj['np'] = _neo.NeoPixel(_Pin(pin), 1)
+        np = _mobj['np'] = _neo.NeoPixel(_Pin(_pn(pin)), 1)
     k = _mobj.get('np_bright', 70)    # these LEDs are blinding at full power
     np[0] = (c[0] * k // 255, c[1] * k // 255, c[2] * k // 255)
     np.write()
@@ -1641,7 +1659,7 @@ def L_mset(k, v):
         try:
             _hw().freq(mhz * 1000000)
         except Exception as e:
-            print('machine.clock_speed: the Pico refused', mhz, 'MHz -', e)
+            print('machine.clock_speed: the board refused', mhz, 'MHz -', e)
         if _tft is not None:
             _tft.respi()  # keep the screen's SPI speed right at the new clock
     elif k == 'led':
@@ -1650,7 +1668,7 @@ def L_mset(k, v):
             try:
                 p = _Pin('LED', _Pin.OUT)
             except (ValueError, TypeError):
-                p = _Pin(2, _Pin.OUT)      # ESP32 dev boards: the blue LED on GPIO2
+                p = _Pin(_pn(13 if _MX else 2), _Pin.OUT)   # Teensy: the orange LED on pin 13; ESP32: the blue one on GPIO2
             _mobj['led'] = p
         p(1 if on else 0)
         _mstate['led'] = on
@@ -1660,7 +1678,7 @@ def L_mset(k, v):
         pct = max(0, min(100, int(v)))
         p = _mobj.get('bl')
         if p is None:
-            p = _mobj['bl'] = _PWM(_Pin(_blnum))
+            p = _mobj['bl'] = _PWM(_Pin(_pn(_blnum)))
             p.freq(1000)
         p.duty_u16(pct * 655)
         _mstate['backlight'] = pct
@@ -1674,21 +1692,21 @@ def pin_write(n, v):
     n = int(n)
     p = _gpio.get(('o', n))
     if p is None:
-        p = _gpio[('o', n)] = _Pin(n, _Pin.OUT)
+        p = _gpio[('o', n)] = _Pin(_pn(n), _Pin.OUT)
     p(1 if (v is not None and v is not False) else 0)
 
 def pin_read(n):
     n = int(n)
     p = _gpio.get(('i', n))
     if p is None:
-        p = _gpio[('i', n)] = _Pin(n, _Pin.IN, _Pin.PULL_UP)
+        p = _gpio[('i', n)] = _Pin(_pn(n), _Pin.IN, _Pin.PULL_UP)
     return p.value() == 1
 
 def analog_read(n):
     n = int(n)
     a = _gpio.get(('a', n))
     if a is None:
-        a = _gpio[('a', n)] = _ADC(n)
+        a = _gpio[('a', n)] = _ADC(_Pin(_pn(n)) if _MX else n)
     return a.read_u16() / 65535
 
 # ---------------------------------------------------------------- main loop
@@ -1853,6 +1871,8 @@ def _crash(e):
         held = True
         while True:
             _time.sleep_ms(30)
+            if _wdt is not None:
+                _wdt.feed()             # waiting on the error screen is not a freeze
             _poll()
             down = (_mnow & 7) != 0 or (_bootsel is not None and _bootsel())
             if down and not held:
@@ -1860,6 +1880,7 @@ def _crash(e):
                 return
             held = down
     except KeyboardInterrupt:
+        _wdt_stop()
         raise
     except Exception:
         pass
@@ -1885,6 +1906,29 @@ def _to_menu():
     import machine
     machine.reset()                # main.py shows the menu again after the restart
 
+# ---------------------------------------------------------------- watchdog
+# On a Pico with the game menu, a hardware watchdog restarts the board (back to the menu) if a
+# game ever stops responding for 8 seconds - so a stuck game can never freeze the Pico for good.
+# Stopping a game from a computer (Ctrl-C: PiLua, Thonny, the tools) switches it off again.
+_wdt = None
+
+def _wdt_start():
+    global _wdt
+    try:
+        import os
+        os.stat('/menu.py')
+        from machine import WDT
+        _wdt = WDT(timeout=8000)
+    except Exception:
+        _wdt = None
+
+def _wdt_stop():
+    global _wdt
+    if _wdt is not None:
+        import machine
+        machine.mem32[0x4005B000] = 1 << 30   # WATCHDOG CTRL, atomic clear of ENABLE
+        _wdt = None
+
 def run(g):
     try:
         init = g.get('_init') or g.get('init')
@@ -1897,8 +1941,12 @@ def run(g):
         cur = None
         oom = 0
         hold = 0                   # how long the "back to the menu" buttons have been held (ms)
+        _wdt_start()
+        wdt = _wdt
         while True:
             t = _time.ticks_ms()
+            if wdt is not None:
+                wdt.feed()
             if _mnow & 3 == 3:
                 hold += frame
             elif n % 8 == 0:       # BOOTSEL is only looked at every 8th frame (reading it is slow)
@@ -1944,6 +1992,7 @@ def run(g):
             if d < frame:
                 _time.sleep_ms(frame - d)
     except KeyboardInterrupt:
+        _wdt_stop()
         raise
     except Exception as e:
         _crash(e)

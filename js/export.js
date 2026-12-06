@@ -42,14 +42,20 @@
     pico: { label: 'Raspberry Pi Pico / Pico W (RP2040, 264 KB RAM)', heapKB: 180, maxFreq: 133000000, ocFreq: 200000000, family: 'rp2' },
     pico2: { label: 'Raspberry Pi Pico 2 / Pico 2 W (RP2350, 520 KB RAM)', heapKB: 420, maxFreq: 150000000, ocFreq: 250000000, family: 'rp2' },
     // ESP32 boards run the very same MicroPython engine (pge.py), only the pins differ
-    esp32: { label: 'ESP32 (ESP32-WROOM / DevKit, about 110 KB free)', heapKB: 110, maxFreq: 240000000, family: 'esp32',
+    esp32: { label: 'ESP32 (ESP32-WROOM / DevKit, about 110 KB free)', short: 'ESP32', heapKB: 110, maxFreq: 240000000, family: 'esp32',
       wiring: { spi: 2, sck: 18, mosi: 23, cs: 5, dc: 16, rst: 17, bl: 4 },
       buttons: { left: 32, right: 33, up: 25, down: 26, a: 27, b: 14, x: null, y: null } },
-    esp32s3: { label: 'ESP32-S3 (DevKit, 512 KB RAM)', heapKB: 250, maxFreq: 240000000, family: 'esp32',
+    esp32s3: { label: 'ESP32-S3 (DevKit, 512 KB RAM)', short: 'ESP32-S3', heapKB: 250, maxFreq: 240000000, family: 'esp32',
       wiring: { spi: 2, sck: 12, mosi: 11, cs: 10, dc: 9, rst: 8, bl: 7 },
       buttons: { left: 4, right: 5, up: 6, down: 15, a: 16, b: 17, x: null, y: null } },
+    // the Teensy 4.1 also runs the same engine with MicroPython (its 'mimxrt' port)
+    teensy41: { label: 'Teensy 4.1 (600 MHz, 1 MB RAM)', short: 'Teensy 4.1', heapKB: 400, maxFreq: 600000000, family: 'mimxrt',
+      wiring: { spi: 0, sck: 13, mosi: 11, cs: 10, dc: 9, rst: 8, bl: 7 },
+      buttons: { left: 2, right: 3, up: 4, down: 5, a: 6, b: 14, x: 15, y: 16 } },
   };
-  const isEsp32 = (board) => (BOARDS[board] || {}).family === 'esp32';
+  const familyOf = (board) => (BOARDS[board] || {}).family || 'rp2';
+  const isEsp32 = (board) => familyOf(board) === 'esp32';
+  const isTeensy = (board) => familyOf(board) === 'mimxrt';
   // the Pico's default wiring, used when switching back from an ESP32
   const PICO_DEFAULTS = { wiring: WIRE, buttons: BTN };
 
@@ -494,8 +500,9 @@
     get connected() { return !!this.port; }
     async connect() {
       if (!this.supported) throw new Error('USB upload is not available in this browser. Use Microsoft Edge or Chrome, or use Export ZIP instead.');
-      // Raspberry Pi (Pico), Espressif (ESP32-S3 USB), and the USB chips on ESP32 boards: CP210x, CH340, FTDI
-      this.port = await navigator.serial.requestPort({ filters: [0x2E8A, 0x303A, 0x10C4, 0x1A86, 0x0403].map(v => ({ usbVendorId: v })) });
+      // Raspberry Pi (Pico), Espressif (ESP32-S3 USB), the USB chips on ESP32 boards (CP210x, CH340, FTDI),
+      // MicroPython's own USB id (Teensy 4.x) and PJRC (Teensy)
+      this.port = await navigator.serial.requestPort({ filters: [0x2E8A, 0x303A, 0x10C4, 0x1A86, 0x0403, 0xF055, 0x16C0].map(v => ({ usbVendorId: v })) });
       await this.port.open({ baudRate: 115200 });
       this.writer = this.port.writable.getWriter();
       this.readLoop();
@@ -699,5 +706,5 @@
     }
   }
 
-  global.PicoExport = { scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode };
+  global.PicoExport = { scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode };
 })(typeof window !== 'undefined' ? window : globalThis);

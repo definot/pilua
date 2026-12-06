@@ -1087,22 +1087,25 @@
   };
 
   // ------------------------------------------------------------------ hardware form
-  // Pico and ESP32 boards use different pin numbers: switching between them puts in that board's
-  // usual wiring (screen + buttons). Applying a screen preset on an ESP32 keeps the ESP32 pins.
+  // Pico, ESP32 and Teensy boards use different pin numbers: switching between them puts in that
+  // board's usual wiring (screen + buttons). Applying a screen preset keeps an ESP32's / Teensy's pins.
   function useBoardPins(hw, switched) {
     const b = PicoExport.BOARDS[hw.board] || {};
-    const esp = PicoExport.isEsp32(hw.board);
-    const was = hw._family || (esp ? 'rp2' : 'rp2');
-    if (esp) {
-      if (switched && was === 'esp32' && hw._board === hw.board) return;
+    const fam = PicoExport.familyOf(hw.board);
+    const was = hw._family || 'rp2';
+    if (b.wiring) {
+      if (switched && was === fam && hw._board === hw.board) return;
       Object.assign(hw, b.wiring); hw.buttons = Object.assign({}, b.buttons);
-      hw.mouse = ''; hw.mouse_rx = null;
-      if (switched) toast('Pins set to the usual ' + (hw.board === 'esp32s3' ? 'ESP32-S3' : 'ESP32') + ' wiring');
-    } else if (switched && was === 'esp32') {
+      if (fam === 'esp32') { hw.mouse = ''; hw.mouse_rx = null; }
+      // a Teensy can use the mouse bridge board (on Serial1's RX, pin 0), not a mouse wired to its pins
+      if (fam === 'mimxrt') { if (hw.mouse === 'usb') hw.mouse = ''; hw.mouse_rx = PicoExport.mouseMode(hw) === 'bridge' ? 0 : null; }
+      if (switched) toast('Pins set to the usual ' + (b.short || hw.board) + ' wiring');
+    } else if (switched && was !== 'rp2') {
       Object.assign(hw, PicoExport.PICO_DEFAULTS.wiring); hw.buttons = Object.assign({}, PicoExport.PICO_DEFAULTS.buttons);
+      if (PicoExport.mouseMode(hw) === 'bridge') hw.mouse_rx = 1;
       toast('Pins set back to the usual Pico wiring');
     }
-    hw._family = esp ? 'esp32' : 'rp2'; hw._board = hw.board;
+    hw._family = fam; hw._board = hw.board;
   }
   function renderHardware() {
     const hw = P.hardware, g = P.game;
@@ -1111,8 +1114,7 @@
     const chk = (label, key) => `<label class="field check"><input type="checkbox" data-obj="hw" data-key="${key}" ${hw[key] ? 'checked' : ''}><span>${label}</span></label>`;
     const sel = (label, key, options) => `<label class="field"><span>${label}</span><select data-obj="hw" data-key="${key}">${options.map(([v, t]) => `<option value="${v}" ${String(hw[key]) === String(v) ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
     const mem = PicoExport.memoryReport(P);
-    const esp = PicoExport.isEsp32(hw.board);
-    const pinName = esp ? 'GPIO' : 'GP';
+    const esp = PicoExport.isEsp32(hw.board), teensy = PicoExport.isTeensy(hw.board), ownPins = esp || teensy;
     f.innerHTML = `
       <h3>Board</h3>
       <div class="grid">
@@ -1121,11 +1123,17 @@
       ${esp ? `<div class="note">ESP32: your Lua becomes MicroPython for the ESP32 (same engine as the Pico). Flash <b>MicroPython for ESP32</b>
       once first (micropython.org/download, e.g. with the online ESP flasher). <code>button("bootsel")</code> is the board's <b>BOOT</b> button,
       <code>machine.led</code> is the LED on GPIO2, <code>machine.clock_speed</code> can be 80, 160 or 240. Pins 34-39 can't be buttons (no pull-up).</div>` : ''}
+      ${teensy ? `<div class="note">Teensy 4.1: your Lua becomes MicroPython for the Teensy (same engine as the Pico, about 4× faster).
+      Once first: download <b>MicroPython for TEENSY41</b> (the .hex file from micropython.org/download/TEENSY41) and load it with the
+      <b>Teensy Loader</b> app (pjrc.com/teensy/loader.html). Then upload from PiLua as usual. Pins are the numbers printed on the Teensy.
+      The screen's SCK and MOSI are fixed by the SPI bus: SPI0 = <b>13</b> and <b>11</b>, SPI1 = <b>27</b> and <b>26</b>. Pin 12 is SPI0's MISO: don't use it for DC or CS.
+      There is no BOOTSEL button; <code>machine.led</code> is the orange LED on pin 13 (only when the screen isn't on SPI0).
+      MicroPython doesn't use a PSRAM chip or the USB host port: for a mouse, use a bridge board.</div>` : ''}
       <h3>Display</h3>
       <div class="grid">
         <label class="field" style="grid-column: span 2"><span>Preset (fills in the fields below)</span>
           <select id="hwPreset"><option value="">pick one...</option>${[...new Set(Object.values(PicoExport.DISPLAY_PRESETS).map(p => p.group))].map(grp =>
-            (esp && grp !== 'Screen modules') ? '' : `<optgroup label="${grp}">` + Object.entries(PicoExport.DISPLAY_PRESETS).filter(([, p]) => p.group === grp).map(([k, p]) => `<option value="${k}" ${hw.preset === k ? 'selected' : ''}>${p.label}</option>`).join('') + '</optgroup>').join('')}</select></label>
+            (ownPins && grp !== 'Screen modules') ? '' : `<optgroup label="${grp}">` + Object.entries(PicoExport.DISPLAY_PRESETS).filter(([, p]) => p.group === grp).map(([k, p]) => `<option value="${k}" ${hw.preset === k ? 'selected' : ''}>${p.label}</option>`).join('') + '</optgroup>').join('')}</select></label>
         ${sel('Driver chip', 'driver', [['st7789', 'ST7789'], ['st7735', 'ST7735'], ['ili9341', 'ILI9341']])}
         ${num('Display width (px)', 'hw', 'width', { min: 1 })}
         ${num('Display height (px)', 'hw', 'height', { min: 1 })}
@@ -1135,30 +1143,30 @@
         ${chk('Invert colours (most IPS panels)', 'invert')}
         ${chk('BGR colour order', 'bgr')}
       </div>
-      <h3>SPI wiring (GPIO numbers)</h3>
+      <h3>SPI wiring (${teensy ? 'Teensy pin numbers' : 'GPIO numbers'})</h3>
       <div class="grid">
-        ${sel('SPI bus', 'spi', esp ? [[1, 'SPI1 (HSPI)'], [2, 'SPI2 (VSPI)']] : [[0, 'SPI0'], [1, 'SPI1']])}
+        ${sel('SPI bus', 'spi', esp ? [[1, 'SPI1 (HSPI)'], [2, 'SPI2 (VSPI)']] : teensy ? [[0, 'SPI0 (SCK 13, MOSI 11)'], [1, 'SPI1 (SCK 27, MOSI 26)']] : [[0, 'SPI0'], [1, 'SPI1']])}
         ${num('SCK / CLK', 'hw', 'sck')} ${num('MOSI / DIN / SDA', 'hw', 'mosi')} ${num('CS', 'hw', 'cs')} ${num('DC / RS', 'hw', 'dc')}
         ${num('RST (blank = none)', 'hw', 'rst', { ph: 'none' })} ${num('Backlight (blank = none)', 'hw', 'bl', { ph: 'none' })}
         ${num('SPI speed (Hz)', 'hw', 'baud', { min: 1000000 })}
       </div>
-      <h3>Buttons (GPIO, wired to GND; blank = not used)</h3>
+      <h3>Buttons (${teensy ? 'pin numbers' : 'GPIO'}, wired to GND; blank = not used)</h3>
       <div class="grid">
         ${['left', 'right', 'up', 'down', 'a', 'b', 'x', 'y'].map(k => num(k.toUpperCase() + (k.length === 1 ? ' button' : ''), 'btn', k, { ph: 'none' })).join('')}
         ${num('Buzzer pin (beep / tune)', 'hw', 'buzzer', { ph: 'none' })}
       </div>
       ${esp ? '' : `<h3>USB mouse (optional)</h3>
       <div class="grid">
-        ${sel('Mouse', 'mouse', [['', 'No mouse'], ['usb', 'Wired to this board (PiLua mouse firmware)'], ['bridge', 'Through a bridge board (UART)']])}
+        ${sel('Mouse', 'mouse', [['', 'No mouse']].concat(teensy ? [] : [['usb', 'Wired to this board (PiLua mouse firmware)']], [['bridge', 'Through a bridge board (UART)']]))}
         ${PicoExport.mouseMode(hw) === 'usb' ? num('Mouse D+ pin (D− = next pin)', 'hw', 'mouse_dp', { ph: '26' }) : ''}
-        ${PicoExport.mouseMode(hw) === 'bridge' ? num('Bridge RX pin', 'hw', 'mouse_rx', { ph: '1' }) : ''}
+        ${PicoExport.mouseMode(hw) === 'bridge' ? num('Bridge RX pin', 'hw', 'mouse_rx', { ph: teensy ? '0' : '1' }) : ''}
       </div>
       ${PicoExport.mouseMode(hw) === 'usb' ? `<div class="note">USB-A socket: <b>D+</b> → GP${hw.mouse_dp ?? 26}, <b>D−</b> → GP${(hw.mouse_dp ?? 26) + 1},
       <b>VBUS</b> → VBUS (5V), <b>GND</b> → GND. Normal MicroPython can't read a USB mouse: flash the <b>PiLua mouse firmware</b>
       (<code>firmware/pilua-mouse-rp2040.uf2</code>) instead. The Pico then runs at 120 MHz, and <code>machine.clock_speed</code> can't change it.</div>` : ''}
       ${PicoExport.mouseMode(hw) === 'bridge' ? `<div class="note">The mouse plugs into a second RP2040 board running
       <code>mouse_bridge/code.py</code> (CircuitPython). Wire its <b>GP0 (TX)</b> to this pin and <b>GND</b> to GND.
-      Use a UART RX pin: <b>GP1</b>, 13, 17 or 29 (UART0), or 5, 9, 21, 25 (UART1).</div>` : ''}
+      ${teensy ? 'Use a Teensy RX pin: <b>0</b> (Serial1), 7, 15, 16, 21, 25, 28 or 34.' : 'Use a UART RX pin: <b>GP1</b>, 13, 17 or 29 (UART0), or 5, 9, 21, 25 (UART1).'}</div>` : ''}
       <div class="note">In the preview, your PC mouse over the screen is the mouse.</div>`}
       <h3>Game</h3>
       <div class="grid">
@@ -1189,6 +1197,9 @@
         obj[k] = v;
         if (inp.dataset.obj === 'hw' && k !== 'board' && k !== 'overclock' && !k.startsWith('mouse')) hw.preset = '';
         if (k === 'board') useBoardPins(hw, true);
+        // the Teensy's SPI buses have fixed clock and data pins
+        if (k === 'spi' && PicoExport.isTeensy(hw.board)) Object.assign(hw, v === 1 ? { sck: 27, mosi: 26 } : { sck: 13, mosi: 11 });
+        if (k === 'mouse' && v === 'bridge' && hw.mouse_rx == null) hw.mouse_rx = PicoExport.isTeensy(hw.board) ? 0 : 1;
         if (inp.dataset.obj === 'game') { if (k === 'scale') fitGame(true); else clampGame(); }
         save(); renderHardware(); screenChanged();
       };
@@ -1421,7 +1432,7 @@
     setHw('led', false); setHw('backlight', 100); setHw('neopixel', null);
     machine = new PicoRuntimeJS.Machine({
       w: P.game.w, h: P.game.h, palette: P.palette, transparent: P.transparent, sprites: spriteData(), log: (m) => log(m),
-      clock: PicoExport.isEsp32(P.hardware.board) ? 240 : P.hardware.board === 'pico2' ? 150 : 125, onHw: setHw, saveName: P.name,
+      clock: PicoExport.isTeensy(P.hardware.board) ? 600 : PicoExport.isEsp32(P.hardware.board) ? 240 : P.hardware.board === 'pico2' ? 150 : 125, onHw: setHw, saveName: P.name,
     });
     const rgb = machine.palette;
     const img = gctx.createImageData(P.game.w, P.game.h);
