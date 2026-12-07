@@ -500,6 +500,8 @@ def _poll():
             b |= 1 << i
     if _want_bootsel and _bootsel is not None and _bootsel():
         b |= 256
+    if _ukeys is not None:
+        b |= _ukeys()   # USB keyboard on the Teensy's host port: arrows, Z X A S, Space
     _bnow = b
     if _bz_end or _bz_q:
         _sound_tick()
@@ -539,6 +541,7 @@ button_pressed = btnp
 #    and sends 4-byte packets over UART: 0x80, buttons, dx, dy (dx/dy are signed bytes limited
 #    to -127..127, so 0x80 only ever appears as the start of a packet).
 _musb = None
+_ukeys = None
 _muart = None
 _mx = 0.0
 _my = 0.0
@@ -551,10 +554,24 @@ _mpn = -1
 _MBTN = {'left': 0, 'right': 1, 'middle': 2}
 
 def _mouse_setup(cfg):
-    global _muart, _musb, _mx, _my
+    global _muart, _musb, _mx, _my, _ukeys
     _mx = _W // 2
     _my = _H // 2
     dp = cfg.get('mouse_dp')
+    if dp is not None and _MX:
+        # Teensy 4.1: mouse + keyboard on its own USB host header (the PiLua Teensy firmware)
+        try:
+            import usbmouse
+        except ImportError:
+            print('mouse: this MicroPython has no usbmouse module - flash the PiLua Teensy firmware (pilua-mouse-teensy41.hex)')
+            return
+        try:
+            usbmouse.start()
+            _musb = usbmouse
+            _ukeys = usbmouse.keys
+        except Exception as e:
+            print('mouse:', e)
+        return
     if dp is not None:
         try:
             import usbmouse
@@ -1652,7 +1669,7 @@ def L_mset(k, v):
         mhz = int(v)
         if _ESP:
             mhz = 240 if mhz >= 200 else 160 if mhz >= 120 else 80   # the only speeds an ESP32 can run at
-        if _musb is not None:
+        if _musb is not None and not _MX:
             # the software USB timing is worked out once, at start-up, for the clock it started with
             print('machine.clock_speed: stays at', _hw().freq() // 1000000, 'MHz while the USB mouse is on')
             return

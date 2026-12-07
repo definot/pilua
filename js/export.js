@@ -49,7 +49,7 @@
       wiring: { spi: 2, sck: 12, mosi: 11, cs: 10, dc: 9, rst: 8, bl: 7 },
       buttons: { left: 4, right: 5, up: 6, down: 15, a: 16, b: 17, x: null, y: null } },
     // the Teensy 4.1 also runs the same engine with MicroPython (its 'mimxrt' port)
-    teensy41: { label: 'Teensy 4.1 (600 MHz, 1 MB RAM)', short: 'Teensy 4.1', heapKB: 400, maxFreq: 600000000, family: 'mimxrt',
+    teensy41: { label: 'Teensy 4.1 (600 MHz, 1 MB RAM)', short: 'Teensy 4.1', heapKB: 640, maxFreq: 600000000, family: 'mimxrt',
       wiring: { spi: 0, sck: 13, mosi: 11, cs: 10, dc: 9, rst: 8, bl: 7 },
       buttons: { left: 2, right: 3, up: 4, down: 5, a: 6, b: 14, x: 15, y: 16 } },
   };
@@ -87,7 +87,7 @@
       driver: hw.driver, width: hw.width, height: hw.height, rotation: hw.rotation, offx: hw.offx, offy: hw.offy,
       invert: hw.invert, bgr: hw.bgr, spi: hw.spi, sck: hw.sck, mosi: hw.mosi, cs: hw.cs, dc: hw.dc,
       rst: hw.rst, bl: hw.bl, baud: hw.baud, buttons: hw.buttons,
-      mouse_dp: mouseMode(hw) === 'usb' ? (hw.mouse_dp ?? 26) : null,
+      mouse_dp: mouseMode(hw) === 'usb' ? (isTeensy(hw.board) ? -1 : (hw.mouse_dp ?? 26)) : null,   // Teensy: its USB host port, no pins
       mouse_rx: mouseMode(hw) === 'bridge' ? (hw.mouse_rx ?? 1) : null,
       buzzer: hw.buzzer ?? null,
       game_w: project.game.w, game_h: project.game.h, scale: project.game.scale || 1, fps: project.game.fps, border: project.game.border,

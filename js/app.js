@@ -1097,8 +1097,8 @@
       if (switched && was === fam && hw._board === hw.board) return;
       Object.assign(hw, b.wiring); hw.buttons = Object.assign({}, b.buttons);
       if (fam === 'esp32') { hw.mouse = ''; hw.mouse_rx = null; }
-      // a Teensy can use the mouse bridge board (on Serial1's RX, pin 0), not a mouse wired to its pins
-      if (fam === 'mimxrt') { if (hw.mouse === 'usb') hw.mouse = ''; hw.mouse_rx = PicoExport.mouseMode(hw) === 'bridge' ? 0 : null; }
+      // a Teensy reads the mouse on its own USB host port ('usb'), or a bridge board on Serial1's RX (pin 0)
+      if (fam === 'mimxrt') hw.mouse_rx = PicoExport.mouseMode(hw) === 'bridge' ? 0 : null;
       if (switched) toast('Pins set to the usual ' + (b.short || hw.board) + ' wiring');
     } else if (switched && was !== 'rp2') {
       Object.assign(hw, PicoExport.PICO_DEFAULTS.wiring); hw.buttons = Object.assign({}, PicoExport.PICO_DEFAULTS.buttons);
@@ -1128,7 +1128,8 @@
       <b>Teensy Loader</b> app (pjrc.com/teensy/loader.html). Then upload from PiLua as usual. Pins are the numbers printed on the Teensy.
       The screen's SCK and MOSI are fixed by the SPI bus: SPI0 = <b>13</b> and <b>11</b>, SPI1 = <b>27</b> and <b>26</b>. Pin 12 is SPI0's MISO: don't use it for DC or CS.
       There is no BOOTSEL button; <code>machine.led</code> is the orange LED on pin 13 (only when the screen isn't on SPI0).
-      MicroPython doesn't use a PSRAM chip or the USB host port: for a mouse, use a bridge board.</div>` : ''}
+      A PSRAM chip soldered under the Teensy is found and used automatically: up to 8 MB more RAM for your game.
+      For a USB mouse or keyboard, pick <b>USB host port</b> below.</div>` : ''}
       <h3>Display</h3>
       <div class="grid">
         <label class="field" style="grid-column: span 2"><span>Preset (fills in the fields below)</span>
@@ -1157,11 +1158,15 @@
       </div>
       ${esp ? '' : `<h3>USB mouse (optional)</h3>
       <div class="grid">
-        ${sel('Mouse', 'mouse', [['', 'No mouse']].concat(teensy ? [] : [['usb', 'Wired to this board (PiLua mouse firmware)']], [['bridge', 'Through a bridge board (UART)']]))}
-        ${PicoExport.mouseMode(hw) === 'usb' ? num('Mouse D+ pin (D− = next pin)', 'hw', 'mouse_dp', { ph: '26' }) : ''}
+        ${sel('Mouse', 'mouse', [['', 'No mouse'], ['usb', teensy ? 'USB host port: mouse + keyboard (PiLua Teensy firmware)' : 'Wired to this board (PiLua mouse firmware)'], ['bridge', 'Through a bridge board (UART)']])}
+        ${PicoExport.mouseMode(hw) === 'usb' && !teensy ? num('Mouse D+ pin (D− = next pin)', 'hw', 'mouse_dp', { ph: '26' }) : ''}
         ${PicoExport.mouseMode(hw) === 'bridge' ? num('Bridge RX pin', 'hw', 'mouse_rx', { ph: teensy ? '0' : '1' }) : ''}
       </div>
-      ${PicoExport.mouseMode(hw) === 'usb' ? `<div class="note">USB-A socket: <b>D+</b> → GP${hw.mouse_dp ?? 26}, <b>D−</b> → GP${(hw.mouse_dp ?? 26) + 1},
+      ${PicoExport.mouseMode(hw) === 'usb' && teensy ? `<div class="note">Wire a USB-A socket to the Teensy's 5-pin <b>USB host</b> header
+      (next to the Ethernet chip): <b>5V</b> → VBUS, <b>D−</b> → D−, <b>D+</b> → D+, <b>GND</b> → GND (or use a ready-made Teensy USB host cable).
+      A hub works too, for a mouse <i>and</i> a keyboard. Flash the <b>PiLua Teensy firmware</b> (<code>firmware/pilua-mouse-teensy41.hex</code>)
+      with the Teensy Loader instead of plain MicroPython. Keyboard keys work like in the preview: arrows, Z X A S and Space.</div>` : ''}
+      ${PicoExport.mouseMode(hw) === 'usb' && !teensy ? `<div class="note">USB-A socket: <b>D+</b> → GP${hw.mouse_dp ?? 26}, <b>D−</b> → GP${(hw.mouse_dp ?? 26) + 1},
       <b>VBUS</b> → VBUS (5V), <b>GND</b> → GND. Normal MicroPython can't read a USB mouse: flash the <b>PiLua mouse firmware</b>
       (<code>firmware/pilua-mouse-rp2040.uf2</code>) instead. The Pico then runs at 120 MHz, and <code>machine.clock_speed</code> can't change it.</div>` : ''}
       ${PicoExport.mouseMode(hw) === 'bridge' ? `<div class="note">The mouse plugs into a second RP2040 board running
@@ -1675,10 +1680,11 @@
       ['button("bootsel")', 'The white BOOTSEL button on the Pico itself: no wiring needed. Space in the preview.'],
       ['button_pressed("a")', 'true only once, on the frame the button goes down (for jumping, shooting, menus).'],
       ['btn / btnp', 'Short names for button / button_pressed, still work.'],
+      ['USB keyboard', 'Teensy 4.1 with the PiLua Teensy firmware: a keyboard on its USB host port presses the same buttons as in the preview (arrows, Z X A S, Space = "bootsel").'],
     ])}
       <h3>Mouse</h3>
-      <p>In the preview your PC mouse over the screen is the mouse. On the Pico, wire a USB mouse to two pins and flash the PiLua mouse firmware,
-      or use a bridge board (see <b>Hardware &amp; display → USB mouse</b>). There is no pointer on the Pico's screen, so draw your own cursor.</p>${rows([
+      <p>In the preview your PC mouse over the screen is the mouse. On the Pico, wire a USB mouse to two pins and flash the PiLua mouse firmware;
+      on the Teensy 4.1, plug it into the USB host header and flash the PiLua Teensy firmware; or use a bridge board (see <b>Hardware &amp; display → USB mouse</b>). There is no pointer on the Pico's screen, so draw your own cursor.</p>${rows([
       ['mouse_x(), mouse_y()', 'Where the mouse is, in game pixels (0 to SCREEN_W-1 / SCREEN_H-1). Not moved by <code>camera()</code>: add the camera position yourself if you scroll.'],
       ['mouse_button("left")', 'true while a mouse button is held. Names: "left" "right" "middle" (or 1, 2, 3). <code>mouse_button()</code> = left.'],
       ['mouse_pressed("left")', 'true only once, on the frame the button goes down (for clicking things).'],
