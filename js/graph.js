@@ -70,6 +70,9 @@
   // audio + particles
   def('beep', { cat: 'audio', title: 'Play Note', f: [['n', 'note', 'select', 'C5', NOTES], X('ms', 'length (ms)', '100')], stmt: (F, E) => 'beep(' + q(F('n')) + ', ' + E('ms') + ')' });
   def('tune', { cat: 'audio', title: 'Play Tune', f: [['t', 'notes', 'name', 'C4 E4 G4 C5:2']], stmt: (F) => 'tune(' + q(F('t')) + ')' });
+  def('sfx', { cat: 'audio', title: 'Play Sound', f: [['n', 'sound', 'name', 'jump']], stmt: (F) => 'sfx(' + q(F('n')) + ')' });
+  def('music', { cat: 'audio', title: 'Play Music', f: [['n', 'sound', 'name', 'theme']], stmt: (F) => 'music(' + q(F('n')) + ')' });
+  def('music_stop', { cat: 'audio', title: 'Stop Music', f: [], stmt: () => 'music()' });
   def('parts', { cat: 'fx', title: 'Particle Burst', f: [X('x', 'x', 'x'), X('y', 'y', 'y'), X('n', 'amount', '20'), X('s', 'speed', '2'), C('10')], stmt: (F, E) => 'particles(' + E('x') + ', ' + E('y') + ', ' + F('c') + ', ' + E('n') + ', ' + E('s') + ')', help: 'Little dots that fly out and fade: explosions, sparkles, dust.' });
   def('drawparts', { cat: 'fx', title: 'Draw Particles Now', stmt: () => 'draw_particles()', help: 'Particles draw by themselves at the end. Use this to draw them under something.' });
   // scenes

@@ -67,7 +67,7 @@
       const card = document.createElement('div');
       card.className = 'gcard';
       card.innerHTML = '<div class="gthumb"><canvas></canvas></div><div class="gbody"><b>' + esc(item.title) + '</b><span class="gby">by ' + esc(item.by) + (item.blocks ? ' <i class="gtag">VPiLua</i>' : '') + '</span><p>' + esc(item.about) + '</p>' +
-        '<div class="grow"><button class="gbtn primary play">Play</button><a class="gbtn" href="' + esc(EDITOR + '#p=' + item.code) + '">Open in PiLua</a></div></div>';
+        '<div class="grow"><button class="gbtn primary play">Play</button><button class="gbtn board" title="Put it on your board over USB">On my board</button><a class="gbtn" href="' + esc(EDITOR + '#p=' + item.code) + '">Open in PiLua</a></div></div>';
       grid.appendChild(card);
       let p;
       try { p = prep(await PFMulti.unpack(item.code)); } catch (e) { card.querySelector('.gthumb').textContent = 'broken link'; continue; }
@@ -81,6 +81,7 @@
         run.paint(ctx, ctx.createImageData(p.game.w, p.game.h));
       } catch (e) { card.querySelector('.gthumb').classList.add('gerr'); }
       card.querySelector('.play').onclick = () => play(item, p);
+      card.querySelector('.board').onclick = () => { play(item, p); toBoard(item, p); };
     }
     if (!list.length) grid.innerHTML = '<p class="gmuted">No games yet. Be the first!</p>';
   }
@@ -92,6 +93,7 @@
     $('#playTitle').textContent = item.title;
     $('#playBy').textContent = 'by ' + item.by;
     $('#playOpen').href = EDITOR + '#p=' + item.code;
+    $('#playBoard').onclick = () => toBoard(item, p);
     $('#playLog').textContent = '';
     $('#player').hidden = false;
     const cv = $('#playScreen'); cv.width = p.game.w; cv.height = p.game.h;
@@ -114,6 +116,43 @@
     };
     raf = requestAnimationFrame(loop);
   }
+  // ---- play on my board: the game, with YOUR screen / buttons / board from the PiLua editor (same browser),
+  // converted and uploaded over USB like the editor's Upload button
+  let boardBusy = false;
+  async function toBoard(item, p) {
+    const say = (t, cls) => { const s = document.createElement('div'); s.textContent = t; if (cls) s.className = cls; $('#playLog').appendChild(s); $('#playLog').scrollTop = 1e9; };
+    if (boardBusy) return;
+    if (!('serial' in navigator)) { say('Your browser can\'t talk to USB boards: use Chrome or Edge.', 'err'); return; }
+    let mine = null;
+    try { mine = JSON.parse(localStorage.getItem('pilua.project.v2') || 'null'); } catch (e) { }
+    if (!mine || !mine.hardware) { say('Open PiLua once and set up your board in Hardware settings first (that is where your screen and button pins come from).', 'err'); return; }
+    const game = Object.assign({}, p, { name: item.title || p.name, hardware: Object.assign({}, p.hardware, mine.hardware) });
+    // a game bigger than your screen is shrunk to fit it (the engine draws it scaled)
+    const hw = game.hardware, sc = game.game.scale || 1;
+    if (game.game.w * sc > hw.width || game.game.h * sc > hw.height) say('Heads up: this game is ' + game.game.w + '×' + game.game.h + ', your screen is ' + hw.width + '×' + hw.height + ': part of it may be cut off.');
+    let files;
+    try { files = PicoExport.buildFiles(game); } catch (e) { say('Could not convert it: ' + (e.luaMsg || e.message), 'err'); return; }
+    const ser = new PicoExport.PicoSerial(() => { });
+    boardBusy = true; $('#playBoard').disabled = true;
+    try {
+      // a board you already picked before connects by itself; otherwise the browser asks which one
+      const known = await navigator.serial.getPorts();
+      await ser.connect(known.length === 1 ? known[0] : undefined);
+      say('Connected. Checking the board...');
+      const info = await ser.probe();
+      if (!info.mp) { say('That board has no MicroPython yet: open PiLua, plug it in and click Firmware, then try again.', 'err'); return; }
+      say('Uploading "' + game.name + '" (' + files.length + ' files)...');
+      await ser.run(files, (m) => say(m));
+      say('Done! It is running on your board now. It is in the board\'s game menu too.', 'ok');
+    } catch (e) {
+      if (e.name === 'NotFoundError') say('No board picked.');
+      else say('Upload failed: ' + e.message, 'err');
+    } finally {
+      try { if (ser.connected) await ser.disconnect(); } catch (e) { }
+      boardBusy = false; $('#playBoard').disabled = false;
+    }
+  }
+
   function stop() { cancelAnimationFrame(raf); if (cur && cur.m.silence) cur.m.silence(); cur = null; }
   $('#playClose').onclick = () => { stop(); $('#player').hidden = true; };
   window.addEventListener('keydown', (e) => {

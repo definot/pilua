@@ -438,8 +438,9 @@ def setup(cfg, bufs=None):
         g = globals()
         for name in ('cls', 'pset', 'line', 'rect', 'rectfill', 'circ', 'circfill'):
             g[name] = getattr(_pf, name)
-    global _bz_pin
-    _bz_pin = cfg.get('buzzer')        # beep() / tune(): the buzzer's pin (None = no buzzer)
+    _bz_pins[0] = cfg.get('buzzer')    # beep / tune / sfx (and music too, without a second buzzer)
+    _bz_pins[1] = cfg.get('buzzer2')   # optional: music on its own buzzer, at the same time as effects
+    _link_setup(cfg)
     # RGB LED pin for neopixel(): GP23 on a YD-RP2040, GPIO48 on most ESP32-S3 boards
     # (a plain ESP32 has none, and GPIO23 is its screen's MOSI there)
     _mobj['np_pin'] = cfg.get('neopixel', (48 if 'S3' in getattr(_sys.implementation, '_machine', '') else None) if _ESP else None if _MX else 23)
@@ -503,8 +504,10 @@ def _poll():
     if _ukeys is not None:
         b |= _ukeys()   # USB keyboard on the Teensy's host port: arrows, Z X A S, Space
     _bnow = b
-    if _bz_end or _bz_q:
+    if _snd_end[0] or _snd_end[1]:
         _sound_tick()
+    if _lk is not None:
+        _link_poll()
     if _musb is not None:
         _mpoll_usb()
     elif _muart is not None:
@@ -836,11 +839,17 @@ def touching(a, ax, ay, b, bx, by):
 # sound: beep(note, ms, volume) and tune("C4 E4 G4:2", ms) on a buzzer wired to the pin set in
 # Hardware settings. Notes are names like "C4" "F#5" "Bb3" (or a number in Hz); "R" = a rest.
 # They play in the background: the game keeps running.
-_bz = None
-_bz_pin = None
-_bz_end = 0
-_bz_q = []
+# Two sound channels: 0 = beep / tune / sfx, 1 = music (loops). With one buzzer, effects play over
+# the music (it carries on underneath); a second buzzer pin (cfg 'buzzer2') plays the music at the same time.
+_bz = [None, None]              # PWM per buzzer
+_bz_pins = [None, None]
 _bz_told = False
+_snd_q = [None, None]           # per channel: list of (hz, ms, vol)
+_snd_i = [0, 0]                 # next note in it
+_snd_end = [0, 0]               # ticks when the current note ends (0 = channel idle)
+_snd_now = [None, None]         # (hz, vol) sounding now
+_mus_loop = False
+_snds = {}                      # sounds from the sound editor: name -> notes
 _NOTE = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}
 
 def _note_hz(n):
@@ -857,51 +866,224 @@ def _note_hz(n):
     o = int(n[i:]) if i < len(n) else 4
     return 440 * 2 ** ((12 * (o + 1) + s - 69) / 12)
 
-def _bz_on(hz, vol):
-    global _bz, _bz_told
-    if _bz_pin is None:
-        if not _bz_told:
-            _bz_told = True
-            print('beep / tune: set a buzzer pin in PiLua (Hardware settings) to hear it')
-        return
-    if _bz is None:
-        _bz = _PWM(_Pin(_pn(_bz_pin)))
-    if hz <= 0:
-        _bz.duty_u16(0)
-        return
-    _bz.freq(max(20, int(hz)))
-    _bz.duty_u16(int(max(0, min(100, vol)) * 327))
-
-def beep(note=None, ms=150, vol=50):
-    global _bz_end, _bz_q
-    _bz_q = []
-    if note is None or note is False:
-        _bz_on(0, 0)
-        _bz_end = 0
-        return
-    _bz_on(_note_hz(note), vol)
-    _bz_end = _time.ticks_add(_time.ticks_ms(), max(1, int(ms)))
-
-def tune(notes, ms=150, vol=50):
-    global _bz_q, _bz_end
-    _bz_q = [(t, ms, vol) for t in tostring(notes).split()]
-    _bz_end = 0
-    _sound_tick()
-
-def _sound_tick():
-    global _bz_end
-    if _bz_end and _time.ticks_diff(_time.ticks_ms(), _bz_end) >= 0:
-        _bz_end = 0
-        if not _bz_q:
-            _bz_on(0, 0)
-    if not _bz_end and _bz_q:
-        t, ms, vol = _bz_q.pop(0)
+def _notes(s, ms, vol):
+    out = []
+    for t in tostring(s).split():
         k = 1
         if ':' in t:
             t, kk = t.split(':', 1)
             k = float(kk)
-        _bz_on(_note_hz(t), vol)
-        _bz_end = _time.ticks_add(_time.ticks_ms(), max(1, int(ms * k)))
+        out.append((_note_hz(t), max(1, int(ms * k)), vol))
+    return out
+
+def _pwm(i, hz, vol):
+    p = _bz_pins[i]
+    if p is None:
+        return
+    if _bz[i] is None:
+        _bz[i] = _PWM(_Pin(_pn(p)))
+    if hz <= 0 or vol <= 0:
+        _bz[i].duty_u16(0)
+        return
+    _bz[i].freq(max(20, int(hz)))
+    _bz[i].duty_u16(int(max(0, min(100, vol)) * 327))
+
+def _snd_apply():
+    global _bz_told
+    if _bz_pins[0] is None:
+        if not _bz_told and (_snd_now[0] or _snd_now[1]):
+            _bz_told = True
+            print('sound: set a buzzer pin in PiLua (Hardware settings) to hear it')
+        return
+    fx, mu = _snd_now
+    if fx and fx[0] <= 0:
+        fx = None                   # a rest in an effect: the music shows through
+    if _bz_pins[1] is not None:
+        _pwm(0, *(fx or (0, 0)))
+        _pwm(1, *(mu or (0, 0)))
+    else:
+        _pwm(0, *(fx or mu or (0, 0)))
+
+def _snd_play(ch, notes):
+    _snd_q[ch] = notes
+    _snd_i[ch] = 0
+    _snd_end[ch] = 0
+    _snd_now[ch] = None
+    _sound_tick(True)
+
+def _sound_tick(force=False):
+    now = _time.ticks_ms()
+    changed = force
+    for ch in (0, 1):
+        if _snd_end[ch] and _time.ticks_diff(now, _snd_end[ch]) >= 0:
+            _snd_end[ch] = 0
+            q = _snd_q[ch]
+            if ch == 1 and _mus_loop and q and _snd_i[1] >= len(q):
+                _snd_i[1] = 0
+            if not q or _snd_i[ch] >= len(q):
+                _snd_q[ch] = None
+                _snd_now[ch] = None
+                changed = True
+        q = _snd_q[ch]
+        if not _snd_end[ch] and q and _snd_i[ch] < len(q):
+            hz, ms, vol = q[_snd_i[ch]]
+            _snd_i[ch] += 1
+            _snd_now[ch] = (hz, vol)
+            _snd_end[ch] = _time.ticks_add(now, ms)
+            changed = True
+    if changed:
+        _snd_apply()
+
+def beep(note=None, ms=150, vol=50):
+    if note is None or note is False:
+        _snd_play(0, None)
+        return
+    _snd_play(0, [(_note_hz(note), max(1, int(ms)), vol)])
+
+def tune(notes, ms=150, vol=50):
+    _snd_play(0, _notes(notes, ms, vol))
+
+def load_sounds(lst):
+    i = 1
+    while True:
+        s = lst.get(i)
+        if s is None:
+            break
+        _snds[s.get('name')] = _notes(s.get('notes'), s.get('ms') or 120, s.get('vol') or 50)
+        i += 1
+
+def _sound(name):
+    n = _snds.get(name)
+    if n is None:
+        raise Exception('unknown sound ' + tostring(name) + ' (make it in the Sounds editor)')
+    return n
+
+def sfx(name=None):
+    _snd_play(0, None if name is None or name is False else _sound(name))
+
+def music(name=None, loop=True):
+    global _mus_loop
+    _mus_loop = loop is not False
+    _snd_play(1, None if name is None or name is False else _sound(name))
+
+def sound_playing(ch=None):
+    if ch == 'music':
+        return _snd_end[1] != 0
+    return _snd_end[0] != 0
+
+# ---------------------------------------------------------------- two-player link
+# Two boards wired TX -> RX, RX <- TX, GND - GND. link_send(value) sends a number, string, true/false or
+# table to the other board; link_recv() gives the next one that arrived (nil = nothing yet).
+# Each value travels as one line of JSON; an empty line every half second says "I'm here".
+_lk = None
+_lk_buf = b''
+_lk_in = []
+_lk_seen = 0
+_lk_ping = 0
+_lk_told = False
+_json = None
+
+def _link_setup(cfg):
+    global _lk, _json
+    rx = cfg.get('link_rx')
+    if rx is None:
+        return
+    import json
+    _json = json
+    from machine import UART
+    try:
+        if _MX:                       # Teensy: each Serial port has its own fixed pins
+            uid = {0: 1, 7: 2, 15: 3, 16: 4, 21: 5, 25: 6, 28: 7, 34: 8}.get(rx)
+            if uid is None:
+                print('link: pin %d is not a UART RX pin (use 0, 7, 15, 16, 21, 25, 28 or 34)' % rx)
+                return
+            if uid == 1 and cfg.get('mouse_rx') == 0:
+                print('link: Serial1 (pin 0) is the mouse bridge already: use another RX pin')
+                return
+            _lk = UART(uid, baudrate=115200)
+        elif _ESP:                    # ESP32: any pins
+            tx = cfg.get('link_tx')
+            if tx is None:
+                print('link: set the link TX pin too (Hardware settings)')
+                return
+            _lk = UART(1, baudrate=115200, tx=tx, rx=rx, rxbuf=1024)
+        else:                         # Pico: the TX pin is the one before RX (GP0/GP1, GP4/GP5 ...)
+            uid = 0 if rx in (1, 13, 17, 29) else 1 if rx in (5, 9, 21, 25) else None
+            if uid is None:
+                print('link: GP%d is not a UART RX pin (use GP1, 13, 17, 29, 5, 9, 21 or 25)' % rx)
+                return
+            m = cfg.get('mouse_rx')
+            if m is not None and (0 if m in (1, 13, 17, 29) else 1) == uid:
+                print('link: the mouse bridge uses that UART already: pick an RX pin of the other UART')
+                return
+            tx = cfg.get('link_tx')
+            _lk = UART(uid, baudrate=115200, tx=_Pin(_pn(rx - 1 if tx is None else tx)), rx=_Pin(_pn(rx)), rxbuf=1024)
+    except Exception as e:
+        print('link:', e)
+        _lk = None
+
+def _lk_out(v):                       # a Lua value -> something JSON can hold
+    if v.__class__ is dict:
+        n = L_len(v)
+        if n and n == len(v) - (1 if _MTK in v else 0):
+            return [_lk_out(v.get(i)) for i in range(1, n + 1)]
+        return {str(k): _lk_out(x) for k, x in v.items() if k is not _MTK}
+    if v.__class__ in (int, float, str, bool) or v is None:
+        return v
+    return tostring(v)
+
+def _lk_back(v):                      # ... and back into a Lua value (lists become tables from 1)
+    if v.__class__ is list:
+        return {i + 1: _lk_back(x) for i, x in enumerate(v)}
+    if v.__class__ is dict:
+        return {k: _lk_back(x) for k, x in v.items()}
+    return v
+
+def _link_poll():
+    global _lk_buf, _lk_seen, _lk_ping
+    now = _time.ticks_ms()
+    n = _lk.any()
+    if n:
+        d = _lk.read(n)
+        if d:
+            _lk_buf += d
+            _lk_seen = now
+        while b'\n' in _lk_buf:
+            line, _lk_buf = _lk_buf.split(b'\n', 1)
+            if line.strip():
+                try:
+                    _lk_in.append(_lk_back(_json.loads(line)))
+                except ValueError:
+                    pass
+        if len(_lk_in) > 64:
+            del _lk_in[:-64]
+        if len(_lk_buf) > 4096:
+            _lk_buf = b''
+    if _time.ticks_diff(now, _lk_ping) > 500:
+        _lk_ping = now
+        _lk.write(b'\n')
+
+def _link_off():
+    global _lk_told
+    if not _lk_told:
+        _lk_told = True
+        print('link: set the link RX pin in PiLua (Hardware settings) to talk to another board')
+
+def link_send(v=None):
+    if _lk is None:
+        _link_off()
+        return
+    _lk.write((_json.dumps(_lk_out(v)) + '\n').encode())
+
+def link_recv():
+    if _lk is None:
+        _link_off()
+        return None
+    _link_poll()
+    return _lk_in.pop(0) if _lk_in else None
+
+def link_connected():
+    return _lk is not None and _lk_seen != 0 and _time.ticks_diff(_time.ticks_ms(), _lk_seen) < 1500
 
 # maps from the PiLua map editor: map("level1", x, y) draws it (only the part on screen),
 # tile_at("level1", px, py) is the sprite name at that spot (nil = empty),
@@ -919,7 +1101,15 @@ def load_maps(lst, solid=None):
         m = lst.get(i)
         if m is None:
             break
-        _maps[m.get('name')] = [int(m.get('w')), int(m.get('h')), int(m.get('t')), bytearray(bytes.fromhex(m.get('cells')))]
+        w, h, c = int(m.get('w')), int(m.get('h')), m.get('cells')
+        if c[:1] == '@':                # the cells are in maps.bin (next to game.py) at this offset
+            b = bytearray(w * h)
+            with open('maps.bin', 'rb') as f:
+                f.seek(int(c[1:]))
+                f.readinto(b)
+        else:
+            b = bytearray(bytes.fromhex(c))
+        _maps[m.get('name')] = [w, h, int(m.get('t')), b]
         i += 1
 
 def _mapget(name):

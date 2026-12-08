@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
-<link rel="stylesheet" href="css/gallery.css?v=76">
+<link rel="stylesheet" href="css/gallery.css?v=80">
 </head>
 <body>
 <header class="gtop">
@@ -27,7 +27,7 @@
 <div id="player" class="gmodal" hidden>
   <div class="gplay">
     <div class="gplayhead"><b id="playTitle"></b><span id="playBy" class="gmuted"></span><div class="gspacer"></div>
-      <a id="playOpen" class="gbtn" href="#">Open in PiLua</a><button id="playClose" class="gbtn">Close</button></div>
+      <button id="playBoard" class="gbtn" title="Put this game on your Pico / ESP32 / Teensy over USB, with your own screen and button settings from PiLua">Play on my board</button><a id="playOpen" class="gbtn" href="#">Open in PiLua</a><button id="playClose" class="gbtn">Close</button></div>
     <canvas id="playScreen"></canvas>
     <p class="gkeys">Keys: <kbd>arrows</kbd> move, <kbd>Z</kbd> = A, <kbd>X</kbd> = B, <kbd>A</kbd> = X, <kbd>S</kbd> = Y, <kbd>Space</kbd> = BOOTSEL. Mouse works too.</p>
     <pre id="playLog" class="glog"></pre>
@@ -49,13 +49,14 @@
   </form>
 </div>
 
-<script src="js/font.js?v=76"></script>
-<script src="js/lua_parser.js?v=76"></script>
-<script src="js/transpiler.js?v=76"></script>
-<script src="js/runtime_js.js?v=76"></script>
-<script src="js/sample.js?v=76"></script>
-<script src="js/export.js?v=76"></script>
-<script src="js/multiplayer.js?v=76"></script>
-<script src="js/gallery.js?v=76"></script>
+<script src="js/font.js?v=80"></script>
+<script src="js/lua_parser.js?v=80"></script>
+<script src="js/transpiler.js?v=80"></script>
+<script src="js/runtime_js.js?v=80"></script>
+<script src="js/sample.js?v=80"></script>
+<script src="js/runtime_py.js?v=80"></script>
+<script src="js/export.js?v=80"></script>
+<script src="js/multiplayer.js?v=80"></script>
+<script src="js/gallery.js?v=80"></script>
 </body>
 </html>

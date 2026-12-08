@@ -23,7 +23,7 @@
   // Engine API visible to Lua code.
   const API = ['cls', 'pset', 'pget', 'line', 'rect', 'rectfill', 'circ', 'circfill', 'print', 'spr', 'sprsize', 'sprframes', 'btn', 'btnp', 'button', 'button_pressed',
     'camera', 'zoom', 'rnd', 'irnd', 'flr', 'ceil', 'abs', 'min', 'max', 'mid', 'sqrt', 'sin', 'cos', 'atan2', 'sgn', 'clamp',
-    'time', 'collide', 'dist', 'move_towards', 'near', 'lerp', 'touching', 'beep', 'tune', 'map', 'tile_at', 'set_tile', 'load_maps', 'solid_at', 'move_and_collide', 'follow', 'scene', 'particles', 'draw_particles', 'log', 'tostring', 'tonumber', 'type', 'pairs', 'ipairs', 'setmetatable', 'getmetatable',
+    'time', 'collide', 'dist', 'move_towards', 'near', 'lerp', 'touching', 'beep', 'tune', 'sfx', 'music', 'sound_playing', 'load_sounds', 'link_send', 'link_recv', 'link_connected', 'map', 'tile_at', 'set_tile', 'load_maps', 'solid_at', 'move_and_collide', 'follow', 'scene', 'particles', 'draw_particles', 'log', 'tostring', 'tonumber', 'type', 'pairs', 'ipairs', 'setmetatable', 'getmetatable',
     'unpack', 'error', 'assert', 'pcall', 'math', 'string', 'table', 'SCREEN_W', 'SCREEN_H', 'textw',
     'machine', 'pin_write', 'pin_read', 'analog_read', 'screen',
     'mouse_x', 'mouse_y', 'mouse_button', 'mouse_pressed', 'mouse_wheel', 'draw_mouse', 'neopixel', 'save_data', 'load_data',
@@ -171,7 +171,15 @@
 
   // ================= MicroPython =================
   class PyEmit extends Base {
-    constructor(chunks) { super(chunks); this.IND = '    '; }
+    constructor(chunks) { super(chunks); this.IND = '    '; this.posTable = []; }
+
+    // marks the first Python line of each Lua statement (taken out again in toPythonMapped), so an error
+    // on the board can be traced back to the Lua script and line
+    stmtWithPre(s) {
+      const res = super.stmtWithPre(s);
+      if (res.length && s.line) { this.posTable.push([s.file || '?', s.line]); res[0] = '\u0001' + (this.posTable.length - 1) + '\u0002' + res[0]; }
+      return res;
+    }
 
     run() {
       const body = [];
@@ -690,10 +698,22 @@
     return scripts.map(s => global.LuaParser.parse(s.code, s.name));
   }
 
-  function toPython(scripts) {
+  // { code, map }: map[i] = [lua file, lua line] for Python line i (0-based) of code
+  function toPythonMapped(scripts) {
     const chunks = parseAll(scripts);
-    return new PyEmit(chunks).run().join('\n');
+    const em = new PyEmit(chunks);
+    const lines = em.run(), map = [];
+    let cur = null;
+    for (let i = 0; i < lines.length; i++) {
+      // the marker sits after the line's indentation (indent() puts spaces in front of it)
+      let first = -1;
+      lines[i] = lines[i].replace(/\u0001(\d+)\u0002/g, (_, k) => { if (first < 0) first = +k; return ''; });
+      if (first >= 0) cur = em.posTable[first];
+      map.push(cur);
+    }
+    return { code: lines.join('\n'), map };
   }
+  function toPython(scripts) { return toPythonMapped(scripts).code; }
   function toJS(scripts) {
     const chunks = parseAll(scripts);
     const em = new JsEmit(chunks);
@@ -701,5 +721,5 @@
     return { code: lines.join('\n'), posTable: em.posTable };
   }
 
-  global.Transpiler = { toPython, toJS, API, LIBS, mangle };
+  global.Transpiler = { toPython, toPythonMapped, toJS, API, LIBS, mangle };
 })(typeof window !== 'undefined' ? window : globalThis);

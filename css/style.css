@@ -389,3 +389,7 @@ select.ngcol { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; font-weight
 .fwbody #fwMsg { line-height: 1.5; }
 .fwbody progress { width: 100%; height: 14px; }
 .fwlog { margin: 0; max-height: 180px; overflow: auto; background: var(--bg, #111); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font-size: 12px; white-space: pre-wrap; }
+
+/* a board error line that opens the Lua script at that line */
+.console .luajump { cursor: pointer; text-decoration: underline dotted; }
+.console .luajump:hover { color: #fff; }

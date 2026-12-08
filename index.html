@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
-<link rel="stylesheet" href="css/style.css?v=76">
+<link rel="stylesheet" href="css/style.css?v=80">
 </head>
 <body>
 <div class="menubar" id="menubar">
@@ -50,6 +50,8 @@
     <ul id="scriptList" class="reslist"></ul>
     <div class="folder" data-folder="maps"><span class="tw"></span><i class="ico" data-i="folder"></i>Maps<button class="mini" id="addMap" title="Create map">+</button></div>
     <ul id="mapList" class="reslist"></ul>
+    <div class="folder" data-folder="sounds"><span class="tw"></span><i class="ico" data-i="folder"></i>Sounds<button class="mini" id="addSound" title="Create a sound effect or a tune">+</button></div>
+    <ul id="soundList" class="reslist"></ul>
   </nav>
 
   <main class="main">
@@ -153,6 +155,36 @@
             <div class="ptitle">Use it in Lua</div>
             <div class="muted">Left click paints, right click erases, Ctrl+Z undoes.</div>
             <pre id="mapUsage" class="mapusage"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sound editor -->
+    <section id="view-sound" class="view">
+      <div class="toolbar">
+        <label>Name <input id="sndName" class="w140" spellcheck="false"></label>
+        <label title="How long each step lasts">Step <input id="sndMs" type="number" min="20" max="1000" step="10" class="w50"> ms</label>
+        <label>Volume <input id="sndVol" type="number" min="1" max="100" class="w50"></label>
+        <label>Steps <input id="sndLen" type="number" min="1" max="128" class="w50"></label>
+        <label title="The lowest octave shown">Octave <select id="sndOct"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+        <span class="sep"></span>
+        <button id="sndPlay" class="accent" title="Listen (Space)">▶ Play</button>
+        <button id="sndClear" title="Remove all notes">Clear</button>
+        <div class="spacer"></div>
+        <button id="sndDel" class="danger">Delete</button>
+      </div>
+      <div class="map-area">
+        <div class="map-wrap" id="sndWrap"><canvas id="sndCanvas"></canvas></div>
+        <div class="map-side">
+          <div class="panel small">
+            <div class="ptitle">How it works</div>
+            <div class="muted">Click a square to put a note on that step (one note per step), click it again to take it away. Right click empties a step.
+              Each step lasts <i>Step</i> ms; an empty step is a rest. Sounds are square-wave beeps, just like the buzzer on the board.</div>
+          </div>
+          <div class="panel small">
+            <div class="ptitle">Use it in Lua</div>
+            <pre id="sndUsage" class="mapusage"></pre>
           </div>
         </div>
       </div>
@@ -297,21 +329,21 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
-<script src="js/icons.js?v=76"></script>
-<script src="js/lua_parser.js?v=76"></script>
-<script src="js/transpiler.js?v=76"></script>
-<script src="js/font.js?v=76"></script>
-<script src="js/runtime_js.js?v=76"></script>
-<script src="js/runtime_py.js?v=76"></script>
-<script src="js/export.js?v=76"></script>
-<script src="js/flasher.js?v=76"></script>
-<script src="js/sample.js?v=76"></script>
-<script src="js/examples.js?v=76"></script>
-<script src="js/hints.js?v=76"></script>
-<script src="js/friendly.js?v=76"></script>
-<script src="js/explain.js?v=76"></script>
-<script src="js/graph.js?v=76"></script>
-<script src="js/multiplayer.js?v=76"></script>
-<script src="js/app.js?v=76"></script>
+<script src="js/icons.js?v=80"></script>
+<script src="js/lua_parser.js?v=80"></script>
+<script src="js/transpiler.js?v=80"></script>
+<script src="js/font.js?v=80"></script>
+<script src="js/runtime_js.js?v=80"></script>
+<script src="js/runtime_py.js?v=80"></script>
+<script src="js/export.js?v=80"></script>
+<script src="js/flasher.js?v=80"></script>
+<script src="js/sample.js?v=80"></script>
+<script src="js/examples.js?v=80"></script>
+<script src="js/hints.js?v=80"></script>
+<script src="js/friendly.js?v=80"></script>
+<script src="js/explain.js?v=80"></script>
+<script src="js/graph.js?v=80"></script>
+<script src="js/multiplayer.js?v=80"></script>
+<script src="js/app.js?v=80"></script>
 </body>
 </html>

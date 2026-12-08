@@ -90,6 +90,9 @@
       mouse_dp: mouseMode(hw) === 'usb' ? (isTeensy(hw.board) ? -1 : (hw.mouse_dp ?? 26)) : null,   // Teensy: its USB host port, no pins
       mouse_rx: mouseMode(hw) === 'bridge' ? (hw.mouse_rx ?? 1) : null,
       buzzer: hw.buzzer ?? null,
+      buzzer2: hw.buzzer2 ?? null,
+      link_rx: hw.link_rx ?? null,
+      link_tx: hw.link_tx ?? null,
       game_w: project.game.w, game_h: project.game.h, scale: project.game.scale || 1, fps: project.game.fps, border: project.game.border,
       palette: project.palette.map(hex565), transparent: project.transparent, sprites: 'sprites.bin',
     };
@@ -126,24 +129,33 @@
       '# In a game, hold both mouse buttons (or BOOTSEL) for a moment to come back to the menu.',
       'import gc, os',
       '',
+      '# the Teensy keeps its files in /flash (and an SD card in /sdcard); the Pico and ESP32 at the top',
+      "_R = ''",
+      'try:',
+      "    os.stat('/flash')",
+      "    _R = '/flash'",
+      'except OSError:',
+      '    pass',
       '',
-      'def _games():',
+      '',
+      'def _games():                    # the folders of all games: in the flash and on an SD card',
       '    out = []',
-      '    try:',
-      "        for n in sorted(os.listdir('/games')):",
-      '            try:',
-      "                os.stat('/games/' + n + '/cfg.py')",
-      '                out.append(n)',
-      '            except OSError:',
-      '                pass',
-      '    except OSError:',
-      '        pass',
+      "    for root in (_R + '/games', '/sdcard/games', '/sd/games'):",
+      '        try:',
+      '            for n in sorted(os.listdir(root)):',
+      '                try:',
+      "                    os.stat(root + '/' + n + '/cfg.py')",
+      "                    out.append(root + '/' + n)",
+      '                except OSError:',
+      '                    pass',
+      '        except OSError:',
+      '            pass',
       '    return out',
       '',
       '',
       'def _cfg(n):',
       '    d = {}',
-      "    with open('/games/' + n + '/cfg.py') as f:",
+      "    with open(n + '/cfg.py') as f:",
       '        exec(f.read(), d)',
       "    return d['CFG']",
       '',
@@ -151,9 +163,9 @@
       '_list = _games()',
       '_pick = None',
       'try:',
-      "    with open('/launch.txt') as f:",
+      "    with open(_R + '/launch.txt') as f:",
       '        _pick = f.read().strip()',
-      "    os.remove('/launch.txt')     # the next power-up shows the menu again",
+      "    os.remove(_R + '/launch.txt')     # the next power-up shows the menu again",
       'except OSError:',
       '    pass',
       'if _pick not in _list:',
@@ -171,7 +183,7 @@
       '_bufs = (bytearray(_n), bytearray(_n))',
       'import pge',
       'if _pick:',
-      "    os.chdir('/games/' + _pick)  # the game's own files (and its save.json) are in its folder",
+      "    os.chdir(_pick)              # the game's own files (and its save.json) are in its folder",
       'gc.collect()',
       'pge.setup(_c, _bufs)',
       'del _bufs, _c',
@@ -182,6 +194,7 @@
       '        import game',
       '    else:',
       '        pge.GAMES = _list',
+      "        pge.LAUNCH = _R + '/launch.txt'",
       '        import menu',
       'except KeyboardInterrupt:',
       '    raise',
@@ -221,9 +234,11 @@
       '        t = n',
       '        try:',
       '            d = {}',
-      "            with open('/games/' + n + '/cfg.py') as f:",
+      "            with open(n + '/cfg.py') as f:",
       '                exec(f.read(), d)',
-      "            t = d.get('TITLE', n)",
+      "            t = d.get('TITLE', n.split('/')[-1])",
+      "            if '/sd' in n:",
+      "                t = t + ' (SD)'",
       '        except Exception:',
       '            pass',
       '        games.append((n, str(t).upper()))',
@@ -249,7 +264,7 @@
       '    global top, pick, t_pick',
       '    if pick >= 0:',
       '        if time() - t_pick > 0.6:',
-      "            with open('/launch.txt', 'w') as f:",
+      "            with open(pge.LAUNCH, 'w') as f:",
       '                f.write(games[pick][0])',
       '            neopixel()',
       '            pymachine.reset()        # main.py starts the game after the restart',
@@ -324,29 +339,63 @@
   // Maps from the map editor travel as one extra (hidden) Lua script that runs first:
   // load_maps({ {name = "level1", w = 20, h = 11, t = 8, cells = "0003..."}, ... })
   // Each cell is 2 hex digits: 0 = empty, otherwise the sprite's number + 1.
-  function mapsScript(project) {
+  // bin: for the board, the cells go into maps.bin instead (bin collects the bytes) and the script says
+  // cells = "@<offset>": big worlds would otherwise be megabytes of text the board has to read in.
+  function mapsScript(project, bin) {
     const maps = (project.maps || []).filter(m => m && m.w > 0 && m.h > 0);
     if (!maps.length) return null;
     const idx = new Map(project.sprites.map((s, i) => [s.name, Math.min(255, i + 1)]));
     const items = maps.map(m => {
-      let hex = '';
-      for (let i = 0; i < m.w * m.h; i++) { const v = m.cells[i] ? (idx.get(m.cells[i]) || 0) : 0; hex += (v < 16 ? '0' : '') + v.toString(16); }
-      return '  {name = "' + String(m.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", w = ' + m.w + ', h = ' + m.h + ', t = ' + (m.tile || 8) + ', cells = "' + hex + '"}';
+      let cells;
+      if (bin) {
+        cells = '@' + bin.length;
+        for (let i = 0; i < m.w * m.h; i++) bin.push(m.cells[i] ? (idx.get(m.cells[i]) || 0) : 0);
+      } else {
+        cells = '';
+        for (let i = 0; i < m.w * m.h; i++) { const v = m.cells[i] ? (idx.get(m.cells[i]) || 0) : 0; cells += (v < 16 ? '0' : '') + v.toString(16); }
+      }
+      return '  {name = "' + String(m.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", w = ' + m.w + ', h = ' + m.h + ', t = ' + (m.tile || 8) + ', cells = "' + cells + '"}';
     });
     const solid = (project.solid || []).filter(n => idx.has(n)).join(',');
     return { name: 'maps', code: '-- made by PiLua from the map editor\nload_maps({\n' + items.join(',\n') + '\n}' + (solid ? ', "' + solid + '"' : '') + ')\n' };
   }
-  // the Lua scripts of a project, ready for the converter (maps first, then yours in list order)
-  function scriptsOf(project) {
-    const ms = mapsScript(project);
-    return (ms ? [ms] : []).concat(project.scripts).map(s => ({ name: s.name + '.lua', code: s.code }));
+  // Sounds from the sound editor, the same way: load_sounds({ {name = "jump", notes = "C5 E5 R G5", ms = 60, vol = 60}, ... })
+  function soundsScript(project) {
+    const snds = (project.sounds || []).filter(a => a && Array.isArray(a.steps));
+    if (!snds.length) return null;
+    const items = snds.map(a => {
+      const st = a.steps.slice(); while (st.length > 1 && !st[st.length - 1]) st.pop();   // rests at the end are silent anyway
+      return '  {name = "' + String(a.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", notes = "' + st.map(n => n || 'R').join(' ') + '", ms = ' + (a.ms | 0) + ', vol = ' + (a.vol | 0) + '}';
+    });
+    return { name: 'sounds', code: '-- made by PiLua from the sound editor\nload_sounds({\n' + items.join(',\n') + '\n})\n' };
+  }
+  // the Lua scripts of a project, ready for the converter (maps and sounds first, then yours in list order)
+  function scriptsOf(project, bin) {
+    const ms = mapsScript(project, bin), ss = soundsScript(project);
+    return [ms, ss].filter(Boolean).concat(project.scripts).map(s => ({ name: s.name + '.lua', code: s.code }));
   }
 
+  // files.lineMap = { 'game.py': { <python line>: [lua script, lua line] }, 'game_2.py': ... } so an error
+  // the board prints ("File "game_2.py", line 40") can be shown as a line of your Lua
   function buildGameFiles(project) {
-    const body = global.Transpiler.toPython(scriptsOf(project));
+    const bin = [];
+    const { code: body, map } = global.Transpiler.toPythonMapped(scriptsOf(project, bin));
     const parts = splitAtDefs(body, PART_SIZE);
-    if (parts.length === 1) return [{ name: 'game.py', text: buildGamePy(project) }];
+    const lineMap = {};
+    const withBin = (files) => { if (bin.length) files.push({ name: 'maps.bin', data: new Uint8Array(bin) }); return files; };
+    const mapPart = (file, firstBodyLine, count, fileLine) => {
+      const m = lineMap[file] = {};
+      for (let i = 0; i < count; i++) if (map[firstBodyLine + i]) m[fileLine + i] = map[firstBodyLine + i];
+    };
+    if (parts.length === 1) {
+      const files = [{ name: 'game.py', text: buildGamePy(project, body) }];
+      mapPart('game.py', 0, map.length, 5);              // the body starts on line 5 (see buildGamePy)
+      files.lineMap = lineMap;
+      return withBin(files);
+    }
     const names = parts.map((_, i) => 'game_' + (i + 1) + '.py');
+    let start = 0;
+    parts.forEach((p, i) => { const n = p.split('\n').length; mapPart(names[i], start, n, 2); start += n; });
     const files = [{ name: 'game.py', text: [
       '# game.py - your Lua game, converted to MicroPython by PiLua (started by main.py).',
       '# It is big, so it is split into parts that are read in one at a time (less memory needed).',
@@ -356,18 +405,25 @@
       '',
       'for _part in (' + names.map(n => "'" + n + "'").join(', ') + ',):',
       '    with open(_part) as _f:',
-      '        exec(_f.read(), globals())',
+      '        _c = _f.read()',
+      '    try:',
+      '        _c = compile(_c, _part, \'exec\')   # errors then name the part file and its line',
+      '    except NameError:',
+      '        pass',
+      '    exec(_c, globals())',
+      '    _c = None',
       '    gc.collect()',
       '',
       'pge.run(globals())',
       '',
     ].join('\n') }];
     parts.forEach((p, i) => files.push({ name: names[i], text: '# part ' + (i + 1) + ' of ' + parts.length + ' of your game (read in by game.py)\n' + p + '\n' }));
-    return files;
+    files.lineMap = lineMap;
+    return withBin(files);
   }
 
-  function buildGamePy(project) {
-    const body = global.Transpiler.toPython(scriptsOf(project));
+  function buildGamePy(project, body) {
+    if (body === undefined) body = global.Transpiler.toPython(scriptsOf(project));
     return [
       '# game.py - your Lua game, converted to MicroPython by PiLua (started by main.py).',
       'import pge',
@@ -452,23 +508,30 @@
   // what goes onto the Pico: the launcher, menu and engine at the top, the game in /games/<name>/
   function buildFiles(project) {
     const enc = new TextEncoder();
-    const dir = 'games/' + gameSlug(project) + '/';
-    return [
+    // a Teensy 4.1 can keep the game (and its saves) on the card in its SD slot
+    const onSd = isTeensy(project.hardware.board) && project.hardware.sd;
+    const dir = (onSd ? '/sdcard/games/' : 'games/') + gameSlug(project) + '/';
+    const game = buildGameFiles(project);
+    const files = [
       { name: 'main.py', data: enc.encode(buildMainPy(project)) },
       { name: 'menu.py', data: enc.encode(buildMenuPy()) },
       ...buildEngineFiles().map(f => ({ name: f.name, data: enc.encode(f.text) })),
       { name: dir + 'cfg.py', data: enc.encode(buildCfgPy(project)) },
-      ...buildGameFiles(project).map(f => ({ name: dir + f.name, data: enc.encode(f.text) })),
+      ...game.map(f => ({ name: dir + f.name, data: f.data || enc.encode(f.text) })),
       { name: dir + 'sprites.bin', data: buildSpritesBin(project) },
     ];
+    files.lineMap = game.lineMap;
+    return files;
   }
 
   function memoryReport(project) {
     // the frame being drawn + a copy of the last one sent (to send only what changed) + the send buffer
     const fbKB = (project.game.w * project.game.h * 2 * 2 + 10240) / 1024;
     const sprKB = buildSpritesBin(project).length / 1024;
-    const heap = BOARDS[project.hardware.board].heapKB;
-    return { fbKB, sprKB, heap, ok: fbKB + sprKB + 40 < heap };
+    const mapKB = (project.maps || []).reduce((s, m) => s + m.w * m.h, 0) / 1024;      // one byte a cell (read from maps.bin)
+    // a PSRAM chip soldered under a Teensy 4.1: MicroPython adds its 8 MB to the heap by itself
+    const heap = BOARDS[project.hardware.board].heapKB + (isTeensy(project.hardware.board) && project.hardware.psram ? 8192 : 0);
+    return { fbKB, sprKB, mapKB, heap, ok: fbKB + sprKB + mapKB + 40 < heap };
   }
 
   // ---------- minimal ZIP (store only) ----------
@@ -591,6 +654,8 @@
       this.buf = '';
       await this.write('\x01');
       await this.waitFor('raw REPL; CTRL-B to exit\r\n>');
+      // the Teensy's own files are in /flash (it starts in /sdcard when a card is in): work from there
+      await this.exec("import os\ntry:\n os.chdir('/flash')\nexcept OSError:\n pass");
     }
     async exec(code, timeout = 10000) {
       await this.write(code);
@@ -629,6 +694,24 @@
         if (maj === 1 && min < 20) log('WARNING: MicroPython 1.20+ is required (framebuf.ellipse / blit palette). Please update the firmware.');
         // tidy up: files of the old one-game layout at the top, and old parts of this game
         const dir = (files.find(f => f.name.endsWith('/cfg.py')) || { name: '' }).name.replace(/cfg\.py$/, '');
+        // a Teensy 4.1 with a card in its SD slot: MicroPython starts from the card, so a little main.py there
+        // hands over to the launcher in /flash (only if the card has no main.py of its own)
+        const sd = (await this.exec("import os\ntry:\n os.stat('/sdcard')\n print('SD')\nexcept OSError:\n pass")).includes('SD');
+        if (dir.startsWith('/sdcard/') && !sd) throw new Error('this game goes on the SD card, but the Teensy has no card in (or it isn\'t FAT32 formatted). Put one in and press its button, or untick "SD card" in Hardware.');
+        if (sd) {
+          await this.exec([
+            "_m = '# main.py on the SD card (made by PiLua)'",
+            'try:',
+            "    with open('/sdcard/main.py') as _f:",
+            '        _own = not _f.readline().startswith(_m)',
+            'except OSError:',
+            '    _own = False',
+            'if not _own:',
+            "    with open('/sdcard/main.py', 'w') as _f:",
+            "        _f.write(_m + ': the Teensy starts here when a card is in. Start the PiLua launcher in /flash.\\nimport os\\nos.chdir(\\'/flash\\')\\nexec(open(\\'/flash/main.py\\').read())\\n')",
+          ].join('\n'));
+          log('SD card found: games on it show up in the menu too.');
+        }
         if (dir) {
           await this.exec([
             'import os',
@@ -652,7 +735,8 @@
           // a save from the old layout (save.json at the top) moves into the game's folder
           await this.exec("import os\ntry:\n os.stat('" + dir + "save.json')\nexcept OSError:\n try:\n  os.rename('save.json', '" + dir + "save.json')\n except OSError:\n  pass");
           // start the game that was just uploaded (the menu comes back at the next power-up)
-          await this.exec("f = open('launch.txt', 'w')\nf.write('" + dir.split('/')[1] + "')\nf.close()");
+          // launch.txt holds the game's folder (from the top: /games/x, /flash/games/x or /sdcard/games/x)
+          await this.exec("import os\n_d = " + JSON.stringify(dir.replace(/\/$/, '')) + "\nif not _d.startswith('/'):\n _d = os.getcwd().rstrip('/') + '/' + _d\nf = open('launch.txt', 'w')\nf.write(_d)\nf.close()");
         }
         log('Upload finished. Restarting the Pico...');
       } finally {

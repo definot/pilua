@@ -243,7 +243,9 @@
       this.solid = new Set();          // sprite numbers (+1) that are solid
       this.scene = null; this.fol = null;
       this.parts = []; this.pdrawn = false;      // particles
-      this.snd = { end: 0, q: [], ctx: null, osc: null, gain: null };   // beep / tune   // scroll wheel: steps collected since the last frame / this frame's steps
+      this.snd = { end: [0, 0], q: [null, null], i: [0, 0], loop: false, ctx: null, osc: [null, null], gain: [null, null] };   // sound channels
+      this.sounds = new Map();         // sounds from the sound editor (load_sounds)
+      this.lnk = { ch: null, inbox: [], seen: 0, ping: 0, told: false };   // two-player link (BroadcastChannel)   // scroll wheel: steps collected since the last frame / this frame's steps
       this.t0 = performance.now();
       this.log = opts.log || console.log;
       this.onHw = opts.onHw || (() => { });
@@ -372,6 +374,18 @@
         // sound (in the preview: through the computer's speakers)
         beep: (note, ms = 150, vol = 50) => M.sndBeep(note, ms, vol),
         tune: (notes, ms = 150, vol = 50) => M.sndTune(tostring(notes), ms, vol),
+        load_sounds: (lst) => {
+          for (let i = 1; ; i++) {
+            const s = lst.get(i); if (s === undefined) break;
+            M.sounds.set(s.get('name'), M.sndNotes(s.get('notes'), s.get('ms') || 120, s.get('vol') || 50));
+          }
+        },
+        sfx: (name) => M.sndPlay(0, name === undefined || name === null || name === false ? null : M.sound(name)),
+        music: (name, loop) => { M.snd.loop = loop !== false; M.sndPlay(1, name === undefined || name === null || name === false ? null : M.sound(name)); },
+        link_send: (v) => { const ch = M.linkOpen(); if (ch) ch.postMessage(JSON.stringify(M.linkOut(v))); },
+        link_recv: () => { M.linkOpen(); return M.lnk.inbox.length ? M.lnk.inbox.shift() : undefined; },
+        link_connected: () => { M.linkOpen(); return M.lnk.seen > 0 && performance.now() - M.lnk.seen < 1500; },
+        sound_playing: (ch) => ch === 'music' ? M.snd.end[1] !== 0 : M.snd.end[0] !== 0,
         // particles: a burst of dots that fly out, fall and fade (moved and drawn at the end of the frame)
         particles: (x, y, c = 7, n = 12, speed = 2, life = 20) => {
           for (let i = 0; i < Math.floor(n); i++) {
@@ -547,8 +561,42 @@
       api.screen = new Map(Object.entries(api).filter(([k]) => k.startsWith('screen_')).map(([k, v]) => [k.slice(7), v]));
       return api;
     }
+    // ---- two-player link in the preview: two PiLua tabs (or windows) running a game talk to each other
+    linkOpen() {
+      const L = this.lnk;
+      if (L.ch || typeof BroadcastChannel === 'undefined') return L.ch;
+      L.ch = new BroadcastChannel('pilua-link');
+      L.ch.onmessage = (e) => {
+        L.seen = performance.now();
+        if (typeof e.data === 'string' && e.data) {
+          try { L.inbox.push(this.linkBack(JSON.parse(e.data))); } catch (err) { }
+          if (L.inbox.length > 64) L.inbox.splice(0, L.inbox.length - 64);
+        }
+      };
+      if (!L.told) { L.told = true; this.log('(preview) link: open PiLua in a second tab and run a game there too: the two tabs are linked'); }
+      return L.ch;
+    }
+    linkOut(v) {
+      if (v instanceof Map) {
+        const n = v.size;
+        let arr = n > 0;
+        for (let i = 1; arr && i <= n; i++) if (!v.has(i)) arr = false;
+        if (arr) { const a = []; for (let i = 1; i <= n; i++) a.push(this.linkOut(v.get(i))); return a; }
+        const o = {}; v.forEach((x, k) => { if (typeof k === 'string' || typeof k === 'number') o[String(k)] = this.linkOut(x); }); return o;
+      }
+      if (v === undefined) return null;
+      if (typeof v === 'function') return tostring(v);
+      return v;
+    }
+    linkBack(v) {
+      if (Array.isArray(v)) return new Map(v.map((x, i) => [i + 1, this.linkBack(x)]));
+      if (v && typeof v === 'object') return new Map(Object.entries(v).map(([k, x]) => [k, this.linkBack(x)]));
+      return v === null ? undefined : v;
+    }
+    linkClose() { const L = this.lnk; if (L.ch) { try { L.ch.close(); } catch (e) { } } L.ch = null; }
     poll() {
-      if (this.snd.end || this.snd.q.length) this.sndTick();
+      if (this.lnk.ch && performance.now() - this.lnk.ping > 500) { this.lnk.ping = performance.now(); this.lnk.ch.postMessage(''); }
+      if (this.snd.end[0] || this.snd.end[1]) this.sndTick();
       this.bprev = this.bnow; this.bnow = this.keys;
       this.mprev = this.mnow; this.mnow = this.mkeys | this.mclick; this.mclick = 0;
       this.mwheel = this.macc; this.macc = 0;
@@ -574,34 +622,50 @@
       const o = i < n.length ? parseInt(n.slice(i), 10) : 4;
       return 440 * Math.pow(2, (12 * (o + 1) + s - 69) / 12);
     }
-    sndOn(hz, vol) {
+    // two channels like on the board: 0 = beep / tune / sfx, 1 = music (loops)
+    sndNotes(str, ms, vol) {
+      return String(str).split(/\s+/).filter(Boolean).map(t => {
+        let k = 1;
+        if (t.includes(':')) { const p = t.split(':'); t = p[0]; k = parseFloat(p[1]) || 1; }
+        return [this.noteHz(t), Math.max(1, ms * k), vol];
+      });
+    }
+    sndOn(ch, hz, vol) {
       const S = this.snd;
       try {
-        if (!S.ctx) {
-          S.ctx = new (window.AudioContext || window.webkitAudioContext)();
-          S.gain = S.ctx.createGain(); S.gain.gain.value = 0; S.gain.connect(S.ctx.destination);
-          S.osc = S.ctx.createOscillator(); S.osc.type = 'square'; S.osc.connect(S.gain); S.osc.start();
+        if (!S.ctx) S.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        if (!S.osc[ch]) {
+          S.gain[ch] = S.ctx.createGain(); S.gain[ch].gain.value = 0; S.gain[ch].connect(S.ctx.destination);
+          S.osc[ch] = S.ctx.createOscillator(); S.osc[ch].type = 'square'; S.osc[ch].connect(S.gain[ch]); S.osc[ch].start();
         }
-        if (hz > 0) S.osc.frequency.setValueAtTime(hz, S.ctx.currentTime);
-        S.gain.gain.setValueAtTime(hz > 0 ? Math.max(0, Math.min(100, vol)) / 100 * 0.12 : 0, S.ctx.currentTime);
+        if (hz > 0) S.osc[ch].frequency.setValueAtTime(hz, S.ctx.currentTime);
+        S.gain[ch].gain.setValueAtTime(hz > 0 ? Math.max(0, Math.min(100, vol)) / 100 * 0.12 : 0, S.ctx.currentTime);
       } catch (e) { }
     }
+    sndPlay(ch, notes) { const S = this.snd; S.q[ch] = notes; S.i[ch] = 0; S.end[ch] = 0; this.sndOn(ch, 0, 0); this.sndTick(); }
     sndBeep(note, ms, vol) {
-      const S = this.snd; S.q = [];
-      if (note === undefined || note === null || note === false) { this.sndOn(0, 0); S.end = 0; return; }
-      this.sndOn(this.noteHz(note), vol); S.end = performance.now() + Math.max(1, ms);
+      if (note === undefined || note === null || note === false) return this.sndPlay(0, null);
+      this.sndPlay(0, [[this.noteHz(note), Math.max(1, ms), vol]]);
     }
-    sndTune(notes, ms, vol) { const S = this.snd; S.q = notes.split(/\s+/).filter(Boolean).map(t => [t, ms, vol]); S.end = 0; this.sndTick(); }
+    sndTune(notes, ms, vol) { this.sndPlay(0, this.sndNotes(notes, ms, vol)); }
+    sound(name) { const n = this.sounds.get(name); if (!n) err('unknown sound ' + tostring(name) + ' (make it in the Sounds editor)'); return n; }
     sndTick() {
-      const S = this.snd;
-      if (S.end && performance.now() >= S.end) { S.end = 0; if (!S.q.length) this.sndOn(0, 0); }
-      if (!S.end && S.q.length) {
-        let [t, ms, vol] = S.q.shift(), k = 1;
-        if (t.includes(':')) { const p = t.split(':'); t = p[0]; k = parseFloat(p[1]) || 1; }
-        this.sndOn(this.noteHz(t), vol); S.end = performance.now() + Math.max(1, ms * k);
+      const S = this.snd, now = performance.now();
+      for (const ch of [0, 1]) {
+        if (S.end[ch] && now >= S.end[ch]) {
+          S.end[ch] = 0;
+          const q = S.q[ch];
+          if (ch === 1 && S.loop && q && S.i[1] >= q.length) S.i[1] = 0;
+          if (!q || S.i[ch] >= q.length) { S.q[ch] = null; this.sndOn(ch, 0, 0); }
+        }
+        const q = S.q[ch];
+        if (!S.end[ch] && q && S.i[ch] < q.length) {
+          const [hz, ms, vol] = q[S.i[ch]++];
+          this.sndOn(ch, hz, vol); S.end[ch] = now + ms;
+        }
       }
     }
-    silence() { const S = this.snd; S.q = []; S.end = 0; if (S.ctx) { try { S.ctx.close(); } catch (e) { } } S.ctx = null; }
+    silence() { this.linkClose(); const S = this.snd; S.q = [null, null]; S.end = [0, 0]; if (S.ctx) { try { S.ctx.close(); } catch (e) { } } S.ctx = null; S.osc = [null, null]; S.gain = [null, null]; }
     // called by the editor with the pointer position in game pixels
     mouseMove(x, y) {
       this.mx = Math.max(0, Math.min(this.W - 1, Math.floor(x)));

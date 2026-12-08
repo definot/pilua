@@ -8,7 +8,7 @@
   // ------------------------------------------------------------------ state
   let P = null;               // project
   let view = 'script';
-  let curSprite = 0, curScript = 0, curMap = 0;
+  let curSprite = 0, curScript = 0, curMap = 0, curSound = 0;
   let color = 11, tool = 'pen';
   const undo = new Map();     // sprite -> [pixel snapshots]
 
@@ -28,6 +28,7 @@
       if (sc.graph && sc.graph.ver !== 2 && Array.isArray(sc.graph.nodes) && sc.graph.nodes.length) delete sc.graph;
     }
     p.maps = Array.isArray(p.maps) ? p.maps : [];
+    p.sounds = Array.isArray(p.sounds) ? p.sounds : [];
     p.solid = Array.isArray(p.solid) ? p.solid : [];
     const hadScale = p.game && p.game.scale;
     p.game = Object.assign({}, d.game, p.game);
@@ -98,6 +99,7 @@
     if (v === 'script') { setTimeout(() => editor.refresh(), 0); }
     if (v === 'sprite') renderSpriteEditor();
     if (v === 'map') renderMapEditor();
+    if (v === 'sound') renderSoundEditor();
     if (v === 'hardware') renderHardware();
     if (v === 'python') renderPython();
   }
@@ -110,13 +112,14 @@
     if (view === 'sprite') return P.sprites[curSprite] ? { kind: 'sprite', obj: P.sprites[curSprite] } : null;
     if (view === 'script') return P.scripts[curScript] ? { kind: 'script', obj: P.scripts[curScript] } : null;
     if (view === 'map') return P.maps[curMap] ? { kind: 'map', obj: P.maps[curMap] } : null;
+    if (view === 'sound') return P.sounds[curSound] ? { kind: 'sound', obj: P.sounds[curSound] } : null;
     if (view === 'empty') return null;
     return { kind: view, obj: null };
   }
   const TAB_NAMES = { hardware: 'Hardware', python: 'Python output', help: 'API docs' };
-  const TAB_ICONS = { map: 'map', script: 'script', hardware: 'chip', python: 'py', help: 'book' };
+  const TAB_ICONS = { map: 'map', sound: 'note', script: 'script', hardware: 'chip', python: 'py', help: 'book' };
   function renderTabs() {
-    tabs = tabs.filter(t => !t.obj || P.sprites.includes(t.obj) || P.scripts.includes(t.obj) || P.maps.includes(t.obj));
+    tabs = tabs.filter(t => !t.obj || P.sprites.includes(t.obj) || P.scripts.includes(t.obj) || P.maps.includes(t.obj) || P.sounds.includes(t.obj));
     const strip = $('#tabstrip'); strip.textContent = '';
     const cur = currentTab();
     tabs.forEach(t => {
@@ -124,7 +127,7 @@
       d.className = 'tab' + (cur && cur.kind === t.kind && cur.obj === t.obj ? ' on' : '');
       d.appendChild(t.kind === 'sprite' ? thumb(t.obj) : PFIcon(t.kind === 'script' ? scriptIcon(t.obj) : TAB_ICONS[t.kind]));
       const lbl = document.createElement('span');
-      lbl.textContent = t.kind === 'sprite' || t.kind === 'map' ? t.obj.name : t.kind === 'script' ? scriptFile(t.obj) : TAB_NAMES[t.kind];
+      lbl.textContent = t.kind === 'sprite' || t.kind === 'map' || t.kind === 'sound' ? t.obj.name : t.kind === 'script' ? scriptFile(t.obj) : TAB_NAMES[t.kind];
       d.appendChild(lbl);
       const x = document.createElement('b'); x.className = 'tabx'; x.textContent = '×'; x.title = 'Close';
       x.onclick = (e) => { e.stopPropagation(); closeTab(t); };
@@ -138,6 +141,7 @@
     if (t.kind === 'sprite') { curSprite = P.sprites.indexOf(t.obj); show('sprite'); }
     else if (t.kind === 'script') openScript(P.scripts.indexOf(t.obj));
     else if (t.kind === 'map') { curMap = P.maps.indexOf(t.obj); show('map'); }
+    else if (t.kind === 'sound') { curSound = P.sounds.indexOf(t.obj); show('sound'); }
     else show(t.kind);
   }
   function closeTab(t) {
@@ -272,6 +276,8 @@
     resources: () => [
       { label: 'Create sprite', fn: createSprite },
       { label: 'Create script', fn: createScript },
+      { label: 'Create map', fn: () => createMap() },
+      { label: 'Create sound', fn: () => createSound() },
       '-',
       { label: 'Game settings (hardware)...', fn: () => show('hardware') },
     ],
@@ -304,6 +310,8 @@
       const k = f.dataset.folder;
       if (k === 'sprites') openMenu(e.clientX, e.clientY, [{ label: 'Create sprite', fn: createSprite }]);
       else if (k === 'scripts') openMenu(e.clientX, e.clientY, [{ label: 'Create script', fn: createScript }]);
+      else if (k === 'maps') openMenu(e.clientX, e.clientY, [{ label: 'Create map', fn: () => createMap() }]);
+      else if (k === 'sounds') openMenu(e.clientX, e.clientY, [{ label: 'Create sound', fn: () => createSound() }]);
     };
   });
   window.addEventListener('keydown', (e) => {
@@ -366,6 +374,17 @@
       ml.appendChild(li);
     });
     if (!P.maps.length) ml.innerHTML = '<li class="emptyli">no maps yet</li>';
+    const al = $('#soundList'); al.textContent = '';
+    P.sounds.forEach((a, i) => {
+      const li = document.createElement('li');
+      li.appendChild(PFIcon('note')); li.appendChild(document.createTextNode(a.name));
+      li.title = a.name + ' (' + a.steps.filter(Boolean).length + ' notes, ' + a.ms + ' ms a step)';
+      if (view === 'sound' && i === curSound) li.classList.add('active');
+      if (selected && selected.obj === a) li.classList.add('sel');
+      li.onclick = () => { selected = { kind: 'sound', obj: a }; curSound = i; show('sound'); };
+      al.appendChild(li);
+    });
+    if (!P.sounds.length) al.innerHTML = '<li class="emptyli">no sounds yet</li>';
   }
 
   // ------------------------------------------------------------------ code editor
@@ -650,13 +669,15 @@
     commitSel(false); pushUndo(s); fn(s);
     save(); drawSprite(); renderLists(); renderTabs();
   }
-  const MAX_FRAMES = 32;
+  // a Teensy 4.1 has the RAM for long animations (a byte holds the count, so at most 255)
+  const MAX_FRAMES_ALL = 32, MAX_FRAMES_TEENSY = 128;
+  const maxFrames = () => PicoExport.isTeensy(P.hardware.board) ? MAX_FRAMES_TEENSY : MAX_FRAMES_ALL;
   $('#frAdd').onclick = () => {
-    if (P.sprites[curSprite] && P.sprites[curSprite].frames.length >= MAX_FRAMES) return toast('At most ' + MAX_FRAMES + ' frames per sprite');
+    if (P.sprites[curSprite] && P.sprites[curSprite].frames.length >= maxFrames()) return toast('At most ' + maxFrames() + ' frames per sprite on this board');
     frameOp(s => { s.frames.splice(s._cur + 1, 0, new Array(s.w * s.h).fill(P.transparent)); s._cur++; });
   };
   $('#frCopy').onclick = () => {
-    if (P.sprites[curSprite] && P.sprites[curSprite].frames.length >= MAX_FRAMES) return toast('At most ' + MAX_FRAMES + ' frames per sprite');
+    if (P.sprites[curSprite] && P.sprites[curSprite].frames.length >= maxFrames()) return toast('At most ' + maxFrames() + ' frames per sprite on this board');
     frameOp(s => { s.frames.splice(s._cur + 1, 0, s.pixels.slice()); s._cur++; });
   };
   $('#frDel').onclick = () => frameOp(s => { if (s.frames.length < 2) return; s.frames.splice(s._cur, 1); s._cur = Math.min(s._cur, s.frames.length - 1); });
@@ -959,6 +980,7 @@
   }
   function renderMapEditor() {
     const m = P.maps[curMap]; if (!m) { show('empty'); return; }
+    $('#mapW').max = $('#mapH').max = mapMax();
     $('#mapName').value = m.name; $('#mapW').value = m.w; $('#mapH').value = m.h; $('#mapTile').value = String(m.tile || 8);
     if (mapTile && !P.sprites.some(s => s.name === mapTile)) mapTile = null;
     if (!mapTile && P.sprites.length) mapTile = P.sprites[0].name;
@@ -1061,9 +1083,12 @@
     m.name = n; save(); renderLists(); renderTabs(); renderMapEditor();
   };
   // resizing keeps what's already drawn (top-left stays put)
+  // a Teensy 4.1 can hold much bigger worlds
+  const mapMax = () => PicoExport.isTeensy(P.hardware.board) ? 1000 : 250;
   function resizeMap(w, h) {
     const m = P.maps[curMap]; if (!m) return;
-    w = Math.max(1, Math.min(250, Math.round(w) || m.w)); h = Math.max(1, Math.min(250, Math.round(h) || m.h));
+    const mx = mapMax(); w = Math.max(1, Math.min(mx, Math.round(w) || m.w)); h = Math.max(1, Math.min(mx, Math.round(h) || m.h));
+    if (w * h > 250 * 250 && !PicoExport.memoryReport(Object.assign({}, P, { maps: P.maps.map(x => x === m ? { w, h } : x) })).ok) toast('That map is too big for the RAM: tick PSRAM in Hardware if your Teensy has it');
     const cells = new Array(w * h).fill(null);
     for (let r = 0; r < Math.min(h, m.h); r++) for (let c = 0; c < Math.min(w, m.w); c++) cells[r * w + c] = m.cells[r * m.w + c];
     m.w = w; m.h = h; m.cells = cells; save(); renderLists(); renderMapEditor();
@@ -1085,6 +1110,149 @@
     tabs = tabs.filter(t => t.obj !== m); save();
     if (P.maps.length) show('map'); else show('empty');
   };
+
+  // ------------------------------------------------------------------ sound editor
+  // A sound is a row of steps; each step holds a note name ("C5", "F#4") or null (a rest).
+  // In Lua: sfx("jump") plays it once, music("theme") plays it over and over.
+  const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const SND_ROWS = 25;                          // two octaves and the top C
+  let sndOct = 4, sndPlayer = null;
+  const rowNote = (r) => { const k = SND_ROWS - 1 - r; return NOTE_NAMES[k % 12] + (sndOct + Math.floor(k / 12)); };
+  function noteHzJS(n) {
+    const m = /^([A-G])(#?)(\d)$/.exec(n); if (!m) return 0;
+    const s = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1]] + (m[2] ? 1 : 0);
+    return 440 * Math.pow(2, (12 * (+m[3] + 1) + s - 69) / 12);
+  }
+  function createSound() {
+    const first = !P.sounds.length;
+    const steps = first ? ['C5', 'E5', 'G5', 'C6'] : new Array(16).fill(null);   // the first one: something to hear right away
+    P.sounds.push({ name: uniqueName(P.sounds, first ? 'jump' : 'sound' + (P.sounds.length + 1)), steps, ms: first ? 60 : 120, vol: 60 });
+    curSound = P.sounds.length - 1; selected = { kind: 'sound', obj: P.sounds[curSound] };
+    save(); show('sound');
+  }
+  function renderSoundEditor() {
+    const a = P.sounds[curSound]; if (!a) { show('empty'); return; }
+    $('#sndName').value = a.name; $('#sndMs').value = a.ms; $('#sndVol').value = a.vol; $('#sndLen').value = a.steps.length;
+    $('#sndOct').value = String(sndOct);
+    $('#sndUsage').textContent = 'sfx("' + a.name + '")\n  plays it once\nmusic("' + a.name + '")\n  over and over\nmusic()\n  stops the music\n\n' +
+      a.steps.length + ' steps, ' + (a.steps.length * a.ms / 1000).toFixed(2) + ' s';
+    drawSound();
+  }
+  function drawSound(playing) {
+    const a = P.sounds[curSound]; if (!a) return;
+    const cv = $('#sndCanvas'), wrap = $('#sndWrap');
+    const LBL = 34, cw = Math.max(14, Math.min(28, Math.floor((wrap.clientWidth - LBL - 8) / a.steps.length))), ch = 14;
+    cv.width = LBL + cw * a.steps.length; cv.height = ch * SND_ROWS;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#15171d'; ctx.fillRect(0, 0, cv.width, cv.height);
+    for (let r = 0; r < SND_ROWS; r++) {
+      const n = rowNote(r), black = n.includes('#');
+      ctx.fillStyle = black ? '#1b1e26' : '#22262f'; ctx.fillRect(LBL, r * ch, cw * a.steps.length, ch);
+      ctx.fillStyle = n[0] === 'C' && !black ? '#cfd6e4' : '#7d8597'; ctx.font = '10px monospace';
+      ctx.fillText(n, 3, r * ch + 11);
+    }
+    for (let c = 0; c < a.steps.length; c += 4) { ctx.fillStyle = 'rgba(255,255,255,.04)'; ctx.fillRect(LBL + c * cw, 0, cw, cv.height); }
+    ctx.strokeStyle = 'rgba(255,255,255,.07)';
+    for (let c = 0; c <= a.steps.length; c++) { ctx.beginPath(); ctx.moveTo(LBL + c * cw + .5, 0); ctx.lineTo(LBL + c * cw + .5, cv.height); ctx.stroke(); }
+    if (playing != null) { ctx.fillStyle = 'rgba(76,141,255,.25)'; ctx.fillRect(LBL + playing * cw, 0, cw, cv.height); }
+    a.steps.forEach((n, c) => {
+      if (!n) return;
+      let r = -1; for (let k = 0; k < SND_ROWS; k++) if (rowNote(k) === n) r = k;
+      // a note outside the octaves shown: a mark at the top (higher) or bottom (lower)
+      if (r < 0) { ctx.fillStyle = '#f2902f'; ctx.fillRect(LBL + c * cw + 2, noteHzJS(n) > noteHzJS(rowNote(0)) ? 0 : cv.height - 4, cw - 4, 4); return; }
+      ctx.fillStyle = '#5ccf5a'; ctx.fillRect(LBL + c * cw + 2, r * ch + 2, cw - 4, ch - 4);
+    });
+    cv._g = { LBL, cw, ch };
+  }
+  function sndCell(ev) {
+    const cv = $('#sndCanvas'), g = cv._g, r = cv.getBoundingClientRect();
+    if (!g) return null;
+    const x = (ev.clientX - r.left) * cv.width / r.width, y = (ev.clientY - r.top) * cv.height / r.height;
+    const c = Math.floor((x - g.LBL) / g.cw), row = Math.floor(y / g.ch);
+    const a = P.sounds[curSound];
+    return a && c >= 0 && c < a.steps.length && row >= 0 && row < SND_ROWS ? [c, row] : null;
+  }
+  let sndPaint = null;      // while dragging: the note being painted, or '' to erase
+  $('#sndCanvas').onmousedown = (ev) => {
+    const a = P.sounds[curSound], cell = sndCell(ev); if (!a || !cell) return;
+    ev.preventDefault();
+    const [c, r] = cell, n = rowNote(r);
+    if (ev.button === 2) { sndPaint = ''; a.steps[c] = null; }
+    else { sndPaint = a.steps[c] === n ? '' : n; a.steps[c] = sndPaint || null; if (sndPaint) blip(n, a); }
+    save(); drawSound();
+  };
+  $('#sndCanvas').onmousemove = (ev) => {
+    if (sndPaint === null) return;
+    const a = P.sounds[curSound], cell = sndCell(ev); if (!a || !cell) return;
+    const [c, r] = cell; const v = sndPaint === '' ? null : rowNote(r);
+    if (a.steps[c] !== v) { a.steps[c] = v; if (v) blip(v, a); save(); drawSound(); }
+  };
+  window.addEventListener('mouseup', () => { if (sndPaint !== null) { sndPaint = null; renderLists(); renderSoundEditor(); } });
+  $('#sndCanvas').oncontextmenu = (e) => e.preventDefault();
+  // the editor's own little player (square wave, like the buzzer)
+  let sndCtx = null;
+  function audio() { if (!sndCtx) sndCtx = new (window.AudioContext || window.webkitAudioContext)(); return sndCtx; }
+  function blip(n, a) {
+    try {
+      const ctx = audio(), o = ctx.createOscillator(), g = ctx.createGain(), t0 = ctx.currentTime;
+      o.type = 'square'; o.frequency.value = noteHzJS(n); g.gain.value = a.vol / 100 * 0.12;
+      o.connect(g); g.connect(ctx.destination); o.start(t0); o.stop(t0 + Math.min(0.25, a.ms / 1000));
+    } catch (e) { }
+  }
+  function playLabel(on) { $('#sndPlay').textContent = on ? '■ Stop' : '▶ Play'; }
+  function stopSound() {
+    if (sndPlayer) { clearInterval(sndPlayer.timer); sndPlayer.osc.forEach(o => { try { o.stop(); } catch (e) { } }); sndPlayer = null; }
+    playLabel(false); if (view === 'sound') drawSound();
+  }
+  function playSound() {
+    const a = P.sounds[curSound]; if (!a) return;
+    if (sndPlayer) return stopSound();
+    const ctx = audio(), t0 = ctx.currentTime + 0.05, step = a.ms / 1000, osc = [];
+    a.steps.forEach((n, i) => {
+      if (!n) return;
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'square'; o.frequency.value = noteHzJS(n); g.gain.value = a.vol / 100 * 0.12;
+      o.connect(g); g.connect(ctx.destination); o.start(t0 + i * step); o.stop(t0 + (i + 1) * step); osc.push(o);
+    });
+    const start = performance.now();
+    sndPlayer = {
+      osc, timer: setInterval(() => {
+        const i = Math.floor((performance.now() - start - 50) / a.ms);
+        if (i >= a.steps.length) return stopSound();
+        if (view === 'sound') drawSound(Math.max(0, i));
+      }, 30)
+    };
+    playLabel(true);
+  }
+  $('#sndPlay').onclick = playSound;
+  window.addEventListener('keydown', (e) => {
+    if (view === 'sound' && e.code === 'Space' && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); playSound(); }
+  });
+  $('#sndClear').onclick = () => { const a = P.sounds[curSound]; if (!a || !confirm('Remove all notes of "' + a.name + '"?')) return; a.steps = a.steps.map(() => null); save(); renderSoundEditor(); };
+  $('#sndName').oninput = (e) => {
+    const a = P.sounds[curSound]; if (!a) return;
+    const n = e.target.value.replace(/[^A-Za-z0-9_\-]/g, '') || 'sound';
+    if (P.sounds.some(x => x !== a && x.name === n)) return;
+    a.name = n; save(); renderLists(); renderTabs(); renderSoundEditor();
+  };
+  $('#sndMs').onchange = (e) => { const a = P.sounds[curSound]; if (a) { a.ms = Math.max(20, Math.min(1000, Math.round(+e.target.value) || a.ms)); save(); renderSoundEditor(); } };
+  $('#sndVol').onchange = (e) => { const a = P.sounds[curSound]; if (a) { a.vol = Math.max(1, Math.min(100, Math.round(+e.target.value) || a.vol)); save(); renderSoundEditor(); } };
+  $('#sndLen').onchange = (e) => {
+    const a = P.sounds[curSound]; if (!a) return;
+    const n = Math.max(1, Math.min(128, Math.round(+e.target.value) || a.steps.length));
+    a.steps = a.steps.slice(0, n).concat(new Array(Math.max(0, n - a.steps.length)).fill(null)); save(); renderLists(); renderSoundEditor();
+  };
+  $('#sndOct').onchange = (e) => { sndOct = +e.target.value; drawSound(); };
+  $('#addSound').onclick = () => createSound();
+  $('#sndDel').onclick = () => {
+    const a = P.sounds[curSound]; if (!a) return;
+    if (!confirm('Delete sound "' + a.name + '"? This can\'t be undone.')) return;
+    stopSound();
+    P.sounds.splice(curSound, 1); curSound = Math.max(0, curSound - 1);
+    tabs = tabs.filter(t => t.obj !== a); save();
+    if (P.sounds.length) show('sound'); else show('empty');
+  };
+  window.addEventListener('resize', () => { if (view === 'sound') drawSound(); });
 
   // ------------------------------------------------------------------ hardware form
   // Pico, ESP32 and Teensy boards use different pin numbers: switching between them puts in that
@@ -1119,16 +1287,21 @@
       <h3>Board</h3>
       <div class="grid">
         ${sel('Board', 'board', Object.entries(PicoExport.BOARDS).map(([k, b]) => [k, b.label]))}
+        ${teensy ? chk('PSRAM chip soldered under it (8 MB more RAM: bigger maps, more sprites and frames)', 'psram') : ''}
+        ${teensy ? chk('Put this game on the SD card (in the Teensy\'s SD slot; its saves go there too)', 'sd') : ''}
       </div>
-      ${esp ? `<div class="note">ESP32: your Lua becomes MicroPython for the ESP32 (same engine as the Pico). Flash <b>MicroPython for ESP32</b>
-      once first (micropython.org/download, e.g. with the online ESP flasher). <code>button("bootsel")</code> is the board's <b>BOOT</b> button,
+      ${esp ? `<div class="note">ESP32: your Lua becomes MicroPython for the ESP32 (same engine as the Pico). It needs <b>MicroPython</b> on it:
+      plug it in and click <b>Firmware</b> (under the console), PiLua puts it on. <code>button("bootsel")</code> is the board's <b>BOOT</b> button,
       <code>machine.led</code> is the LED on GPIO2, <code>machine.clock_speed</code> can be 80, 160 or 240. Pins 34-39 can't be buttons (no pull-up).</div>` : ''}
       ${teensy ? `<div class="note">Teensy 4.1: your Lua becomes MicroPython for the Teensy (same engine as the Pico, about 4× faster).
-      Once first: download <b>MicroPython for TEENSY41</b> (the .hex file from micropython.org/download/TEENSY41) and load it with the
-      <b>Teensy Loader</b> app (pjrc.com/teensy/loader.html). Then upload from PiLua as usual. Pins are the numbers printed on the Teensy.
+      It needs the <b>PiLua Teensy firmware</b> (MicroPython + USB mouse/keyboard): plug it in and click <b>Firmware</b> (under the console),
+      PiLua flashes it. Then upload as usual. Pins are the numbers printed on the Teensy.
       The screen's SCK and MOSI are fixed by the SPI bus: SPI0 = <b>13</b> and <b>11</b>, SPI1 = <b>27</b> and <b>26</b>. Pin 12 is SPI0's MISO: don't use it for DC or CS.
       There is no BOOTSEL button; <code>machine.led</code> is the orange LED on pin 13 (only when the screen isn't on SPI0).
-      A PSRAM chip soldered under the Teensy is found and used automatically: up to 8 MB more RAM for your game.
+      A PSRAM chip soldered under the Teensy is found and used automatically: tick the box above, and maps can be up to 1000×1000 tiles and sprites up to 128 frames
+      (without PSRAM too, but then they have to fit in 640 KB).
+      The Teensy 4.1's own <b>SD card slot</b> works too (a FAT32 card): tick <b>Put this game on the SD card</b> and the game and its
+      <code>save_data</code> live on the card. The game menu shows the games in the Teensy and on the card (marked SD), so one card can hold lots of games.
       For a USB mouse or keyboard, pick <b>USB host port</b> below.</div>` : ''}
       <h3>Display</h3>
       <div class="grid">
@@ -1154,8 +1327,18 @@
       <h3>Buttons (${teensy ? 'pin numbers' : 'GPIO'}, wired to GND; blank = not used)</h3>
       <div class="grid">
         ${['left', 'right', 'up', 'down', 'a', 'b', 'x', 'y'].map(k => num(k.toUpperCase() + (k.length === 1 ? ' button' : ''), 'btn', k, { ph: 'none' })).join('')}
-        ${num('Buzzer pin (beep / tune)', 'hw', 'buzzer', { ph: 'none' })}
+        ${num('Buzzer pin (beep / tune / sfx)', 'hw', 'buzzer', { ph: 'none' })}
+        ${num('Music buzzer pin (optional)', 'hw', 'buzzer2', { ph: 'none' })}
       </div>
+      <h3>Two-player link (optional)</h3>
+      <div class="grid">
+        ${num('Link RX pin', 'hw', 'link_rx', { ph: 'none' })}
+        ${esp ? num('Link TX pin', 'hw', 'link_tx', { ph: 'none' }) : teensy ? '' : num('Link TX pin', 'hw', 'link_tx', { ph: 'RX - 1' })}
+      </div>
+      <div class="note">Wire two boards together for <code>link_send</code> / <code>link_recv</code>: this board's <b>TX</b> to the other's <b>RX</b>, <b>RX</b> to the other's <b>TX</b>, and <b>GND</b> to <b>GND</b>.
+        ${teensy ? 'Teensy: pick a Serial port by its RX pin (0, 7, 15, 16, 21, 25, 28 or 34); its TX pin is the one printed next to it (1, 8, 14, 17, 20, 24, 29, 35).'
+          : esp ? 'ESP32: any two free pins.' : 'Pico: an RX pin of a UART (GP1, 13, 17, 29 or GP5, 9, 21, 25); TX is the pin before it unless you set one. Not the same UART as a mouse bridge.'}
+        In the preview, run the game in two PiLua tabs: they are linked to each other.</div>
       ${esp ? '' : `<h3>USB mouse (optional)</h3>
       <div class="grid">
         ${sel('Mouse', 'mouse', [['', 'No mouse'], ['usb', teensy ? 'USB host port: mouse + keyboard (PiLua Teensy firmware)' : 'Wired to this board (PiLua mouse firmware)'], ['bridge', 'Through a bridge board (UART)']])}
@@ -1184,7 +1367,7 @@
         ${num('Border colour (0-15)', 'game', 'border', { min: 0 })}
       </div>
       <div class="note ${mem.ok ? '' : 'warn'}">
-        Frame buffer: <b>${mem.fbKB.toFixed(1)} KB</b> · sprites: <b>${mem.sprKB.toFixed(1)} KB</b> · usable RAM on this board ≈ <b>${mem.heap} KB</b>.
+        Frame buffer: <b>${mem.fbKB.toFixed(1)} KB</b> · sprites: <b>${mem.sprKB.toFixed(1)} KB</b>${mem.mapKB >= 1 ? ' · maps: <b>' + mem.mapKB.toFixed(0) + ' KB</b>' : ''} · usable RAM on this board ≈ <b>${mem.heap} KB</b>.
         ${mem.ok ? 'Plenty of room.' : 'Tight squeeze. Make the game smaller or use a board with more RAM.'}
         The game is ${g.w}×${g.h} pixels, shown as ${g.w * (g.scale || 1)}×${g.h * (g.scale || 1)} on the ${hw.width}×${hw.height} display. 2× scale fills the screen with chunky pixels and runs faster than a full-size game.
       </div>
@@ -1535,7 +1718,7 @@
   $('#projName').oninput = (e) => { P.name = e.target.value; save(); };
 
   function exportFiles() {
-    try { return PicoExport.buildFiles(P); }
+    try { const f = PicoExport.buildFiles(P); boardLineMap = f.lineMap; return f; }
     catch (e) { reportError(e, 'Convert'); return null; }
   }
   $('#btnZip').onclick = () => {
@@ -1545,7 +1728,44 @@
   };
 
   // ------------------------------------------------------------------ serial / upload
-  const serial = new PicoExport.PicoSerial((t) => { con.appendChild(document.createTextNode(t.replace(/\r/g, ''))); con.scrollTop = con.scrollHeight; });
+  const serial = new PicoExport.PicoSerial((t) => { con.appendChild(document.createTextNode(t.replace(/\r/g, ''))); con.scrollTop = con.scrollHeight; watchBoardText(t); });
+
+  // ---- errors from the board, shown as lines of your Lua
+  // MicroPython prints  File "game.py", line 120, in _update  ; the line map from the export says which Lua line that was.
+  let boardLineMap = null, serLine = '';
+  function watchBoardText(t) {
+    serLine += t.replace(/\r/g, '');
+    let i;
+    while ((i = serLine.indexOf('\n')) >= 0) { traceLine(serLine.slice(0, i)); serLine = serLine.slice(i + 1); }
+    if (serLine.length > 400) serLine = serLine.slice(-200);
+  }
+  function traceLine(ln) {
+    const m = ln.match(/File "(?:[^"]*\/)?(game(?:_\d+)?\.py)", line (\d+)/);
+    if (m) {
+      if (!boardLineMap) { try { boardLineMap = PicoExport.buildFiles(P).lineMap; } catch (e) { return; } }
+      const at = boardLineMap && boardLineMap[m[1]] && boardLineMap[m[1]][+m[2]];
+      if (at) logLua('  ↳ in your Lua: ' + at[0] + ' line ' + at[1] + '  (click to open)', at[0], at[1]);
+      return;
+    }
+    const e = ln.match(/^(\w+Error|\w+Exception): (.*)$/);
+    if (e) {
+      const hint = /NoneType/.test(e[2]) ? 'NoneType means nil: something here was never given a value (a typo in a name?)'
+        : /isn't defined|is not defined/.test(e[2]) ? 'a name that doesn\'t exist: check the spelling'
+        : /MemoryError|memory allocation failed/.test(ln) ? 'out of memory: fewer/smaller sprites or maps, or a board with more RAM'
+        : /index out of range/.test(e[2]) ? 'a table index past the end of the list'
+        : /division by zero/.test(e[2]) ? 'a division by 0' : '';
+      if (hint) log('  ↳ ' + hint, 'info');
+    }
+  }
+  function logLua(msg, file, line) {
+    const span = document.createElement('span');
+    span.className = 'err luajump'; span.textContent = msg + '\n';
+    span.onclick = () => {
+      const i = P.scripts.findIndex(s => s.name + '.lua' === file || s.name === file);
+      if (i >= 0) openScript(i, line); else toast(file + ' is made by PiLua (from the map/sound editor)');
+    };
+    con.appendChild(span); con.scrollTop = con.scrollHeight;
+  }
   function serialUI() { $('#serialState').textContent = serial.connected ? 'connected' : 'not connected'; $('#btnConnect').textContent = serial.connected ? 'Disconnect' : 'Connect'; }
   async function ensureConnected() {
     if (serial.connected) return true;
@@ -1907,6 +2127,12 @@
       ['draw_particles()', 'Draw the particles now, with the camera (instead of at the end of the frame).'],
       ['beep(note, [ms], [volume])', 'Play a note: <code>beep("C5", 100)</code> or a frequency <code>beep(880)</code>. Notes like "A4" "F#5" "Bb3". <code>beep()</code> stops. The game keeps running. On the Pico it needs a buzzer: set its pin in Hardware settings.'],
       ['tune("C4 E4 G4 C5:2", [ms], [volume])', 'Play notes one after another (ms each, default 150). <code>:2</code> = twice as long, "R" = a rest.'],
+      ['sfx("jump")', 'Play a sound you made in the <b>Sounds</b> editor (Resources → Sounds → +). <code>sfx()</code> stops it.'],
+      ['music("theme", [loop])', 'Play a sound over and over as background music; sound effects play over it. <code>music()</code> stops, <code>music("win", false)</code> plays it once. With a second <b>Music buzzer pin</b> (Hardware settings) both sound at the same time.'],
+      ['sound_playing(["music"])', 'True while a sound effect (or with "music": the music) is still playing.'],
+      ['link_send(value)', 'Two-player link: send a number, string, true/false or a table to the other board (wired TX/RX/GND, pins in Hardware settings). In the preview it goes to PiLua in another tab.'],
+      ['link_recv()', 'The next value the other board sent, or nil if nothing new came. Read it every frame: <code>local m = link_recv() while m do ... m = link_recv() end</code>'],
+      ['link_connected()', 'True while the other board is there (it says hello twice a second by itself).'],
       ['lerp(a, b, t)', 'The value t of the way from a to b (0 = a, 1 = b, 0.5 = halfway). Every frame, <code>z = lerp(z, target, 0.1)</code> glides z smoothly to target: great for smooth zooms, cameras and health bars.'],
       ['a +/- 5 b  /  near(a, b, 5)', 'true when a is within 5 of b (between b - 5 and b + 5). <code>if player.x +/- 5 coin.x then</code>. You can also type <code>±</code>.'],
       ['x, y = move_towards(x, y, tx, ty, speed)', 'Move a point a step of <code>speed</code> straight towards (tx, ty); it stops exactly on it. <code>v = move_towards(v, target, speed)</code> does the same for one number.'],
@@ -2039,7 +2265,7 @@ GP13  →  BL (backlight)
       return Object.assign({ id: rs.id, name: rs.name, code: rs.code || '' }, rs.graph ? { graph: rs.graph } : {});
     });
     const q = normalize(Object.assign({}, p, { scripts: [] }));
-    P.maps = q.maps; P.solid = q.solid; P.sprites = q.sprites; P.palette = q.palette; P.game = q.game; P.hardware = q.hardware; P.transparent = q.transparent; P.name = q.name;
+    P.maps = q.maps; P.sounds = q.sounds; P.solid = q.solid; P.sprites = q.sprites; P.palette = q.palette; P.game = q.game; P.hardware = q.hardware; P.transparent = q.transparent; P.name = q.name;
     P.scripts = scripts;
     $('#projName').value = P.name;
     curSprite = Math.min(curSprite, Math.max(0, P.sprites.length - 1));
