@@ -498,12 +498,13 @@
     constructor(onText) { this.onText = onText || (() => { }); this.buf = ''; this.port = null; this.capture = false; }
     get supported() { return 'serial' in navigator; }
     get connected() { return !!this.port; }
-    async connect() {
+    // port: a SerialPort the browser already allowed (e.g. one that was just plugged in); none = ask which one
+    async connect(port) {
       if (!this.supported) throw new Error('USB upload is not available in this browser. Use Microsoft Edge or Chrome, or use Export ZIP instead.');
-      // Raspberry Pi (Pico), Espressif (ESP32-S3 USB), the USB chips on ESP32 boards (CP210x, CH340, FTDI),
-      // MicroPython's own USB id (Teensy 4.x) and PJRC (Teensy)
-      this.port = await navigator.serial.requestPort({ filters: [0x2E8A, 0x303A, 0x10C4, 0x1A86, 0x0403, 0xF055, 0x16C0].map(v => ({ usbVendorId: v })) });
-      await this.port.open({ baudRate: 115200 });
+      this.info = null;
+      this.port = port || await navigator.serial.requestPort({ filters: PicoSerial.FILTERS });
+      try { await this.port.open({ baudRate: 115200 }); }
+      catch (e) { this.port = null; throw e; }
       this.writer = this.port.writable.getWriter();
       this.readLoop();
     }
@@ -531,7 +532,7 @@
       try { this.reader && this.reader.releaseLock(); } catch (e) { }
       try { this.writer.releaseLock(); } catch (e) { }
       try { await this.port.close(); } catch (e) { this.onText('\n[could not close the port: ' + e.message + ']\n'); }
-      this.port = null; this.reader = null; this.closing = false;
+      this.port = null; this.reader = null; this.closing = false; this.info = null;
     }
     async write(data) {
       if (typeof data === 'string') data = new TextEncoder().encode(data);
@@ -547,6 +548,42 @@
       }
     }
     async interrupt() { await this.write('\r\x03\x03'); }
+
+    // What's on the board? { mp: false } if MicroPython doesn't answer, else
+    // { mp: true, name, major, minor, machine, usbmouse }. The board's program restarts afterwards.
+    async probe() {
+      this.capture = true;
+      try {
+        let ok = false;
+        for (let i = 0; i < 3 && !ok; i++) {          // a board that was just plugged in may still be starting up
+          try {
+            await this.write('\r\x03\x03'); await sleep(200);
+            this.buf = ''; await this.write('\x01');
+            await this.waitFor('raw REPL; CTRL-B to exit\r\n>', 1500); ok = true;
+          } catch (e) { }
+        }
+        if (!ok) return { mp: false };
+        const out = await this.exec("import sys\n_m = sys.implementation\nprint('PL', _m.name, _m.version[0], _m.version[1], getattr(_m, '_machine', '').replace(' ', '_'))\ntry:\n import usbmouse\n print('UM')\nexcept ImportError:\n pass", 5000);
+        const m = out.match(/PL (\S+) (\d+) (\d+) (\S*)/);
+        if (!m) return { mp: false };
+        return { mp: true, name: m[1], major: +m[2], minor: +m[3], machine: m[4].replace(/_/g, ' '), usbmouse: /\bUM\b/.test(out) };
+      } finally {
+        try { await this.write('\x02'); await sleep(100); } catch (e) { }
+        this.capture = false; this.buf = '';
+        try { await this.write('\x04'); } catch (e) { }
+      }
+    }
+    // runs code that never returns (a jump into the bootloader), then lets go of the port
+    async sendAndLeave(code) {
+      this.capture = true;
+      try {
+        await this.write('\r\x03\x03'); await sleep(200);
+        await this.write('\x01'); await sleep(150);
+        await this.write(code + '\x04'); await sleep(400);
+      } catch (e) { }
+      await this.disconnect();
+      this.capture = false; this.buf = '';
+    }
     async enterRaw() {
       this.capture = true;
       await this.write('\r\x03\x03');
@@ -705,6 +742,10 @@
       return this.withRaw(() => this.exec('import os\nos.remove(' + JSON.stringify(name) + ')'));
     }
   }
+
+  // Raspberry Pi (Pico), Espressif (ESP32-S3 USB), the USB chips on ESP32 boards (CP210x, CH340, FTDI),
+  // MicroPython's own USB id (Teensy 4.x) and PJRC (Teensy)
+  PicoSerial.FILTERS = [0x2E8A, 0x303A, 0x10C4, 0x1A86, 0x0403, 0xF055, 0x16C0].map(v => ({ usbVendorId: v }));
 
   global.PicoExport = { scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode };
 })(typeof window !== 'undefined' ? window : globalThis);

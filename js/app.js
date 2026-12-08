@@ -1549,20 +1549,191 @@
   function serialUI() { $('#serialState').textContent = serial.connected ? 'connected' : 'not connected'; $('#btnConnect').textContent = serial.connected ? 'Disconnect' : 'Connect'; }
   async function ensureConnected() {
     if (serial.connected) return true;
-    try { await serial.connect(); serialUI(); log('pico connected.', 'ok'); if (!uploading) setTimeout(refreshPicoFiles, 300); return true; }
+    try { await serial.connect(); serialUI(); log('board connected.', 'ok'); }
     catch (e) {
       if (e.name !== 'NotFoundError') { log(e.message, 'err'); return false; }
-      log('no pico picked. if the list was empty:', 'info');
-      log('- does your pico show up as a drive called RPI-RP2 or RP2350? then it\'s in BOOTSEL mode. unplug it and plug it back in WITHOUT holding the white button.', 'info');
-      log('- still a drive after that? MicroPython isn\'t on it: get the .uf2 for your board from micropython.org/download and drag it onto that drive.', 'info');
+      log('no board picked. if the list was empty:', 'info');
+      log('- a Pico that shows up as a drive called RPI-RP2 or RP2350 has no MicroPython yet: click Firmware to put it on.', 'info');
+      log('- a Teensy or ESP32 with no MicroPython: click Firmware too.', 'info');
       log('- also try another USB cable (some only charge) and close Thonny if it\'s open.', 'info');
       return false;
     }
+    await checkBoard();
+    if (!uploading) setTimeout(refreshPicoFiles, 300);
+    return true;
   }
   $('#btnConnect').onclick = async () => {
     if (serial.connected) { await serial.disconnect(); serialUI(); log('pico disconnected.', 'info'); refreshPicoFiles(); return; }
     await ensureConnected();
   };
+
+  // ------------------------------------------------------------------ board detection + firmware
+  // Plug in a board the browser already knows (you clicked Connect for it once) and PiLua connects by itself,
+  // asks MicroPython what it is, and offers to install firmware if it's missing / too old / lacks the mouse module.
+  const FL = window.PiLuaFlasher;
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  let fw = null;           // the install in progress: { board, reason, step, port, busy }
+  const boardName = (b) => (PicoExport.BOARDS[b] && (PicoExport.BOARDS[b].short || PicoExport.BOARDS[b].label.split(' (')[0])) || b;
+  function fwLog(m) { const l = $('#fwLog'); l.hidden = false; l.textContent += m + '\n'; l.scrollTop = l.scrollHeight; }
+  function fwProgress(v) { const p = $('#fwProg'); p.hidden = v == null; if (v != null) p.value = v; }
+  function fwButtons(go, later) {
+    $('#fwGo').hidden = !go; if (go) $('#fwGo').textContent = go;
+    $('#fwLater').hidden = !later; if (later) $('#fwLater').textContent = later;
+  }
+  function fwNote(board) {
+    const k = FL.FW[board].kind;
+    if (k === 'esp') return 'It takes about a minute over the USB cable. Files already on the board normally stay.';
+    if (k === 'teensy') return 'The Teensy restarts into its own loader and is flashed over USB. <b>This erases the Teensy</b> (games and saves on it): upload your game again afterwards. ' +
+      'If the browser asks which device to use, pick the <b>Teensy</b> (HalfKay) as soon as it shows up; if nothing shows up within a few seconds, press the white button on the Teensy.';
+    return 'The ' + boardName(board) + ' restarts as a USB drive called <b>' + FL.FW[board].drive + '</b>, then you save the firmware onto that drive. Files on it stay.' +
+      (serial.connected && serial.info && serial.info.mp ? '' : '<br>If it isn\'t a drive yet: unplug it, hold the white BOOTSEL button, plug it back in, then let go.');
+  }
+  function openFirmware(board, reason) {
+    board = FL.FW[board] ? board : P.hardware.board;
+    if (!FL.FW[board]) { log('PiLua has no firmware to install for ' + board + '.', 'err'); return; }
+    fw = { board, reason, step: 'ask', port: serial.port };
+    $('#fwBoard').textContent = boardName(board);
+    $('#fwMsg').innerHTML = (reason ? '<b>' + boardName(board) + '</b>: ' + reason + '.<br>' : '') +
+      'PiLua can put <b>' + FL.FW[board].name + '</b> on it now.<br><span class="small muted">' + fwNote(board) + '</span>';
+    $('#fwLog').textContent = ''; $('#fwLog').hidden = true; fwProgress(null);
+    fwButtons('Install', 'Not now');
+    $('#fwModal').hidden = false;
+  }
+  function closeFirmware() { if (fw && fw.busy) return; $('#fwModal').hidden = true; fw = null; }
+  $('#fwClose').onclick = closeFirmware;
+  $('#fwLater').onclick = closeFirmware;
+  $('#btnFirmware').onclick = () => {
+    const b = (serial.connected && FL.boardOf(serial.info, serial.port.getInfo(), P.hardware.board)) || P.hardware.board;
+    openFirmware(b, serial.info ? FL.need(serial.info, b, P.hardware) : '');
+  };
+
+  // asks the connected board what it is; warns about a board mismatch; opens the installer if needed
+  async function checkBoard() {
+    if (!serial.connected || uploading) return;
+    uploading = true;
+    let info;
+    try { info = await serial.probe(); } catch (e) { info = { mp: false }; }
+    finally { uploading = false; }
+    if (!serial.connected) return;
+    serial.info = info;
+    const hw = P.hardware, board = FL.boardOf(info, serial.port.getInfo(), hw.board);
+    if (info.mp) log('board: ' + (info.machine || 'unknown') + ', MicroPython ' + info.major + '.' + info.minor + (info.usbmouse ? ' (PiLua firmware)' : ''), 'info');
+    else log('the board doesn\'t answer like MicroPython.', 'info');
+    if (board && board !== hw.board) {
+      log('heads up: this is ' + (/^[AEIOU]/.test(boardName(board)) ? 'an ' : 'a ') + boardName(board) + ', but the project is set to ' + boardName(hw.board) + ' (Hardware & display → Board).', 'err');
+      toast('Plugged in: ' + boardName(board) + ' (project says ' + boardName(hw.board) + ')');
+    }
+    const why = FL.need(info, board || hw.board, hw);
+    if (why) { log('firmware: ' + why + '.', 'err'); openFirmware(board || hw.board, why); }
+    else if (info.mp) log('firmware ok ✓', 'ok');
+  }
+
+  // the Install / next-step button
+  $('#fwGo').onclick = async () => {
+    if (!fw || fw.busy) return;
+    const kind = FL.FW[fw.board].kind;
+    fw.busy = true; $('#fwGo').disabled = true;
+    try {
+      if (kind === 'esp') await installEsp();
+      else if (kind === 'teensy') await installTeensy();
+      else await installPico();
+    } catch (e) {
+      if (e.name === 'NotFoundError') fwLog('nothing picked.');
+      else { fwLog('failed: ' + e.message); log('firmware install failed: ' + e.message, 'err'); }
+      fwButtons('Try again', 'Close'); fw.step = fw.step === 'save' ? 'save' : 'ask';
+    } finally { if (fw) fw.busy = false; $('#fwGo').disabled = false; }
+  };
+
+  async function installEsp() {
+    let port = serial.connected ? serial.port : fw.port;
+    if (!port) port = await navigator.serial.requestPort({ filters: PicoExport.PicoSerial.FILTERS });
+    if (serial.connected) { await serial.disconnect(); serialUI(); }
+    fwButtons(null, null); fwProgress(0);
+    fwLog('putting the board into its loader (if this hangs: hold BOOT, tap EN/RST, let go of BOOT)...');
+    const board = await FL.flashEsp(port, fwLog, fwProgress);
+    fwLog('done! ' + boardName(board) + ' now has MicroPython. reconnecting...');
+    await sleep(2500);
+    // boards with the ESP32-S3's own USB come back as a "new" port after the reset: find it again
+    const id = port.getInfo();
+    const again = (await navigator.serial.getPorts()).filter(p => p !== port && p.getInfo().usbVendorId === id.usbVendorId && p.getInfo().usbProductId === id.usbProductId);
+    fwDone();
+    for (const p of [port, ...again]) {
+      try { await serial.connect(p); serialUI(); await checkBoard(); refreshPicoFiles(); return; } catch (e) { }
+    }
+    fwLog('reconnect by hand: click Connect.');
+  }
+
+  async function installTeensy() {
+    fwButtons(null, null);
+    let dev = await FL.knownHalfKay();
+    if (!dev) {
+      // 1. jump into the HalfKay loader: MicroPython can do it itself; an Arduino sketch reboots at 134 baud
+      if (serial.connected) {
+        const port = serial.port;
+        if (serial.info && serial.info.mp) serial.sendAndLeave(FL.TEENSY_REBOOT_PY).then(serialUI);
+        else { await serial.disconnect(); serialUI(); FL.teensyArduinoReboot(port); }
+        fwLog('restarting the Teensy into its loader...');
+      } else fwLog('press the white button on the Teensy now.');
+      // 2. the browser's device list (needs this click) fills in once the loader shows up
+      dev = await FL.waitHalfKay(1500) || await FL.pickHalfKay();
+    }
+    if (!dev) throw new Error('the Teensy loader didn\'t show up. press the white button on the Teensy, then Try again.');
+    fwProgress(0);
+    await FL.flashTeensy(dev, fwLog, fwProgress);
+    fwLog('done! the Teensy now runs the PiLua firmware.');
+    fwLog('it shows up as a new USB device: click Connect and pick it (only needed the first time), then Upload your game.');
+    fwDone();
+  }
+
+  async function installPico() {
+    const f = FL.FW[fw.board], name = f.file.split('/').pop();
+    if (fw.step === 'ask') {
+      if (serial.connected && serial.info && serial.info.mp) {
+        fwLog('restarting the ' + boardName(fw.board) + ' as a USB drive...');
+        await serial.sendAndLeave(FL.PICO_REBOOT_PY); serialUI();
+      }
+      fwLog('loading the firmware...');
+      const r = await fetch(f.file); if (!r.ok) throw new Error('could not load ' + f.file);
+      fw.blob = await r.blob();
+      fw.step = 'save';
+      $('#fwMsg').innerHTML = 'Now a drive called <b>' + f.drive + '</b> should be open on your PC.<br>' +
+        'Click <b>Save onto the drive</b> and pick that drive (keep the file name). The ' + boardName(fw.board) + ' restarts with the new firmware by itself.' +
+        '<br><span class="small muted">No drive? Unplug it, hold the white BOOTSEL button, plug it back in, then let go.</span>';
+      fwButtons('Save onto the drive...', 'Close');
+      return;
+    }
+    const res = await FL.saveUf2(fw.blob, name, download, fwLog);
+    if (res === 'cancelled') { fwLog('not saved. click the button again and pick the ' + f.drive + ' drive.'); fwButtons('Save onto the drive...', 'Close'); return; }
+    if (res === 'downloaded') fwLog('saved to your Downloads: drag ' + name + ' onto the ' + f.drive + ' drive.');
+    else fwLog('done! the ' + boardName(fw.board) + ' restarts with the new firmware.');
+    fwLog('when it\'s back, it connects by itself (or click Connect), then Upload your game.');
+    fwDone();
+  }
+  function fwDone() { fwProgress(null); fwButtons(null, 'Close'); if (fw) fw.step = 'done'; }
+
+  if (serial.supported) {
+    // a board the browser already allowed was plugged in: connect and check it
+    navigator.serial.addEventListener('connect', (e) => {
+      if (fw && fw.busy) return;                   // the installer is busy with it
+      setTimeout(async () => {
+        if (serial.connected || uploading || (fw && fw.busy)) return;
+        try { await serial.connect(e.target); } catch (err) { log('a board was plugged in, but it can\'t be opened: ' + err.message, 'err'); return; }
+        serialUI(); log('board plugged in: connected.', 'ok');
+        await checkBoard();
+        refreshPicoFiles();
+      }, 1200);                                     // let it start up first
+    });
+    navigator.serial.addEventListener('disconnect', async (e) => {
+      if (serial.port !== e.target) return;
+      await serial.disconnect(); serialUI();
+      log('board unplugged.', 'info'); refreshPicoFiles();
+    });
+  }
+  // a Teensy whose loader the browser already knows: pressing its button while the installer waits starts the flash
+  if ('hid' in navigator) navigator.hid.addEventListener('connect', (e) => {
+    const d = e.device;
+    if (fw && !fw.busy && fw.step === 'ask' && FL.FW[fw.board].kind === 'teensy' && d.vendorId === FL.HALFKAY.vendorId && d.productId === FL.HALFKAY.productId) $('#fwGo').click();
+  });
   $('#btnPicoStop').onclick = async () => { if (serial.connected) await serial.interrupt(); };
   let uploading = false;
   $('#btnUpload').onclick = async () => {
@@ -1571,6 +1742,8 @@
     log('converted lua to micropython (' + files.find(f => f.name.endsWith('/game.py')).data.length + ' bytes)', 'info');
     if (!serial.supported) { log('This browser cannot talk to USB devices. Use Microsoft Edge or Chrome, or use Export ZIP.', 'err'); return; }
     if (!(await ensureConnected())) return;
+    if (!serial.info) await checkBoard();
+    if (fw && !$('#fwModal').hidden) { log('install the firmware first, then Upload again.', 'err'); return; }
     uploading = true; $('#btnUpload').disabled = true;
     try { await serial.run(files, (m) => log(m, 'info')); log('done! the game is running on the pico now.', 'ok'); }
     catch (e) { log('Upload failed: ' + e.message, 'err'); }

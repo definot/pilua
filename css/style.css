@@ -382,3 +382,10 @@ select.ngcol { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; font-weight
 .ngpitem img { width: 14px; height: 14px; image-rendering: pixelated; }
 .ngpitem:hover, .ngpitem.hot { background: #2563eb; color: #fff; }
 .ngpnone { padding: 8px 12px; color: #777; font-size: 12px; }
+
+/* board firmware installer */
+.fwbox { width: min(560px, 92vw); height: auto; max-height: 88vh; }
+.fwbody { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+.fwbody #fwMsg { line-height: 1.5; }
+.fwbody progress { width: 100%; height: 14px; }
+.fwlog { margin: 0; max-height: 180px; overflow: auto; background: var(--bg, #111); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font-size: 12px; white-space: pre-wrap; }
