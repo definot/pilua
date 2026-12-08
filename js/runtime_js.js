@@ -340,6 +340,55 @@
           const v = d[tostring(k)];
           return v === undefined || v === null ? def : v;
         },
+        // high scores: a top 10 kept with the save data
+        add_score: (name, score) => {
+          const l = M.hsLoad(); score = typeof score === 'number' ? score : 0;
+          let i = 0; while (i < l.length && l[i][1] >= score) i++;
+          if (i >= 10) return undefined;
+          l.splice(i, 0, [tostring(name).slice(0, 8), score]);
+          M.hsSave(l.slice(0, 10)); return i + 1;
+        },
+        is_high_score: (score) => { const l = M.hsLoad(); return score > 0 && (l.length < 10 || score > l[l.length - 1][1]); },
+        high_scores: () => { const t = new Map(); M.hsLoad().forEach((e, i) => t.set(i + 1, new Map([['name', e[0]], ['score', e[1]]]))); return t; },
+        clear_scores: () => M.hsSave([]),
+        draw_scores: (x = 0, y = 0, c = 7, n = 10) => {
+          const l = M.hsLoad();
+          for (let i = 0; i < Math.min(F(n), 10); i++) {
+            const [nm, sc] = i < l.length ? [l[i][0], tostring(l[i][1])] : ['---', '0'];
+            const s = String(i + 1).padStart(2) + ' ' + (nm + '   ').slice(0, Math.max(3, nm.length)) + ' '.repeat(Math.max(1, 8 - sc.length)) + sc;
+            api.print_(s, x, y + i * 8, c);
+          }
+        },
+        // name_entry(x, y, c): three letters, arcade style; gives the name when A is pressed on the last one
+        name_entry: (x = 0, y = 0, c = 7) => {
+          const ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ';
+          if (!M.ne) M.ne = { ch: [...(M.neLast || 'AAA').slice(0, 3)].map(k => Math.max(0, ABC.indexOf(k))), pos: 0 };
+          const e = M.ne, n = ABC.length;
+          if (api.btnp(2)) e.ch[e.pos] = (e.ch[e.pos] + 1) % n;
+          if (api.btnp(3)) e.ch[e.pos] = (e.ch[e.pos] + n - 1) % n;
+          if (api.btnp(0) || api.btnp(5)) e.pos = Math.max(0, e.pos - 1);
+          if (api.btnp(1)) e.pos = Math.min(2, e.pos + 1);
+          let done = false;
+          if (api.btnp(4)) { if (e.pos === 2) done = true; else e.pos++; }
+          for (let i = 0; i < 3; i++) {
+            api.print_(ABC[e.ch[i]], x + i * 12, y, c, 2);
+            if (i === e.pos && F(performance.now() / 250) % 2 === 0) api.rectfill(x + i * 12, y + 12, 8, 2, c);
+          }
+          if (!done) return undefined;
+          M.ne = null; M.neLast = e.ch.map(k => ABC[k]).join('');
+          return M.neLast.trim() || '???';
+        },
+        _hsinit: (() => {
+          M.hsLoad = () => {
+            let d = {}; try { d = JSON.parse(localStorage.getItem('pilua-save:' + M.saveName) || '{}'); } catch (e) { }
+            return Array.isArray(d._scores) ? d._scores.map(e => [String(e[0]), Number(e[1])]) : [];
+          };
+          M.hsSave = (l) => {
+            const key = 'pilua-save:' + M.saveName; let d = {};
+            try { d = JSON.parse(localStorage.getItem(key) || '{}'); } catch (e) { }
+            d._scores = l; try { localStorage.setItem(key, JSON.stringify(d)); } catch (e) { }
+          };
+        })(),
         // the RGB LED on boards like the YD-RP2040: neopixel(colour), neopixel(r, g, b), neopixel() = off
         neopixel: (r, g, b) => {
           let c = [0, 0, 0];
@@ -366,6 +415,27 @@
             }
           }
         },
+        // spr_rot(n, x, y, angle, scale): turned clockwise by angle degrees around its middle (same steps as the board)
+        spr_rot: (n, x, y, ang = 0, scale = 1) => {
+          const [si, fk] = sprRef(n), s = M.sprites[si], nf = s.frames.length, w = s.w, h = s.h;
+          const px = s.frames[fk >= 0 ? fk : nf === 1 ? 0 : F((performance.now() - M.t0) * s.fps / 1000) % nf];
+          scale = Number(scale); if (!(scale > 0)) return;
+          const st = ((F(Number(ang || 0) * 128 / 360 + 0.5) % 128) + 128) % 128, a = st * 2 * Math.PI / 128;
+          const sq = F(scale * 16 + 0.5) / 16; if (sq <= 0) return;
+          const r = Math.min(160, Math.ceil(Math.sqrt(w * w + h * h) * sq / 2) + 1), d = 2 * r + 2;
+          const bx = F(w / 2) - r, by = F(h / 2) - r, ca = Math.cos(a) / sq, sa = Math.sin(a) / sq, tr = M.transparent;
+          const ox = F(x) + bx - M.cx, oy = F(y) + by - M.cy;
+          for (let j = 0; j < d; j++) {
+            const yy = oy + j; if (yy < 0 || yy >= M.H) continue;
+            const dy = by + j + 0.5 - h / 2, u0 = dy * sa + w / 2, v0 = dy * ca + h / 2;
+            for (let i = 0; i < d; i++) {
+              const xx = ox + i; if (xx < 0 || xx >= M.W) continue;
+              const dx = bx + i + 0.5 - w / 2, u = dx * ca + u0, v = v0 - dx * sa;
+              if (u >= 0 && u < w && v >= 0 && v < h) { const c = px[F(v) * w + F(u)]; if (c !== tr) M.fb[yy * M.W + xx] = c; }
+            }
+          }
+        },
+        spr_scale: (n, x, y, scale = 1) => api.spr_rot(n, x, y, 0, scale),
         // touching("player", px, py, "coin", cx, cy): true when the two sprites' boxes overlap
         touching: (a, ax, ay, b, bx, by) => {
           const sa = M.sprites[sprIndex(a)], sb = M.sprites[sprIndex(b)];
@@ -448,18 +518,19 @@
           if (solid) for (const n of tostring(solid).split(',')) { const r = M.sprNames.get(n); if (r) M.solid.add(r[0] + 1); }
           for (let i = 1; ; i++) {
             const m = lst.get(i); if (m === undefined) break;
-            const hex = m.get('cells'), cells = new Uint8Array(hex.length / 2);
-            for (let k = 0; k < cells.length; k++) cells[k] = parseInt(hex.substr(k * 2, 2), 16);
-            M.maps.set(m.get('name'), { w: m.get('w'), h: m.get('h'), t: m.get('t'), cells });
+            const unhex = (hex) => { const b = new Uint8Array(hex.length / 2); for (let k = 0; k < b.length; k++) b[k] = parseInt(hex.substr(k * 2, 2), 16); return b; };
+            const fr = m.get('front');
+            M.maps.set(m.get('name'), { w: m.get('w'), h: m.get('h'), t: m.get('t'), cells: unhex(m.get('cells')), front: fr ? unhex(fr) : null });
           }
         },
-        map_: (name, x = 0, y = 0) => {
+        map_: (name, x = 0, y = 0, layer) => {
           const m = M.maps.get(name); if (!m) err('unknown map ' + tostring(name));
+          const cells = layer === 'front' ? m.front : m.cells; if (!cells) return;
           x = F(x); y = F(y);
           const c0 = Math.max(0, F((M.cx - x) / m.t)), c1 = Math.min(m.w, F((M.cx - x + M.W) / m.t) + 1);
           const r0 = Math.max(0, F((M.cy - y) / m.t)), r1 = Math.min(m.h, F((M.cy - y + M.H) / m.t) + 1);
           for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) {
-            const v = m.cells[r * m.w + c]; if (v) api.spr(v - 1, x + c * m.t, y + r * m.t);
+            const v = cells[r * m.w + c]; if (v) api.spr(v - 1, x + c * m.t, y + r * m.t);
           }
         },
         tile_at: (name, px, py) => {

@@ -363,6 +363,8 @@ def setup(cfg, bufs=None):
     for i in range(16):
         _spal.pixel(i, 0, _pal[i])
     _spal.pixel(cfg.get('transparent', 0), 0, _key)
+    global _tidx
+    _tidx = cfg.get('transparent', 0) & 15
     _tpal = _fb.FrameBuffer(bytearray(4), 2, 1, _fb.RGB565)
     _tpal.pixel(0, 0, _key)
     _glyphs = []
@@ -809,6 +811,79 @@ def spr(n, x, y, fx=None, fy=None):
         return
     _fbuf.blit(fr[k][v], _f(x) - _cx, _f(y) - _cy, _key, _spal)
 
+# spr_rot(n, x, y, angle, scale): the sprite turned clockwise by angle degrees around its middle and
+# made scale times bigger. Each turned picture is worked out once and kept (128 angle steps).
+_rot = {}
+_rot_bytes = 0
+_tidx = 0
+
+def spr_rot(n, x, y, ang=0, scale=1):
+    global _rot_bytes
+    si, k = _sref(n)
+    w, h, fr, fps = _sprites[si]
+    if k < 0:
+        k = 0 if len(fr) == 1 else (_time.ticks_diff(_time.ticks_ms(), _t0) * fps // 1000) % len(fr)
+    scale = float(scale)
+    if scale <= 0:
+        return
+    st = int(_math.floor(float(ang) * 128 / 360 + 0.5)) % 128
+    sq = int(scale * 16 + 0.5)
+    if sq < 1:
+        return
+    scale = sq / 16
+    r = min(160, int(_math.ceil(_math.sqrt(w * w + h * h) * scale / 2)) + 1)
+    d = 2 * r + 2
+    bx = w // 2 - r
+    by = h // 2 - r
+    key = (si, k, st, sq)
+    img = _rot.get(key)
+    if img is None:
+        a = st * 6.283185307179586 / 128
+        ca = _math.cos(a) / scale
+        sa = _math.sin(a) / scale
+        hw = w / 2
+        hh = h / 2
+        src = fr[k][0]
+        raw = _blit4 is not None
+        ss = (w + 1) >> 1
+        b = bytearray([_tidx * 17]) * ((d >> 1) * d)
+        for j in range(d):
+            dy = by + j + 0.5 - hh
+            u0 = dy * sa + hw
+            v0 = dy * ca + hh
+            row = j * (d >> 1)
+            for i in range(d):
+                dx = bx + i + 0.5 - hw
+                u = dx * ca + u0
+                v = v0 - dx * sa
+                if 0 <= u < w and 0 <= v < h:
+                    u = int(u)
+                    v = int(v)
+                    if raw:
+                        q = src[v * ss + (u >> 1)]
+                        c = q & 15 if u & 1 else q >> 4
+                    else:
+                        c = src.pixel(u, v)
+                    p = row + (i >> 1)
+                    b[p] = (b[p] & 0xF0) | c if i & 1 else (b[p] & 0x0F) | (c << 4)
+        img = b if raw else _fb.FrameBuffer(b, d, d, _fb.GS4_HMSB)
+        lim = 600000 if _MX else 24000
+        if _rot_bytes + len(b) > lim:
+            _rot.clear()
+            _rot_bytes = 0
+        if len(b) <= lim:
+            _rot[key] = img
+            _rot_bytes += len(b)
+    x = _f(x) + bx
+    y = _f(y) + by
+    if _blit4 is not None:
+        _blit4(img, d, d, x, y, _spalb, _key)
+        return
+    _fbuf.blit(img, x - _cx, y - _cy, _key, _spal)
+
+def spr_scale(n, x, y, scale=1):
+    spr_rot(n, x, y, 0, scale)
+
 def draw_mouse(c=7):
     # the arrow mouse pointer at the mouse position: black outline, white inside, tip colour c
     if _pcur is not None:
@@ -983,13 +1058,131 @@ _lk_ping = 0
 _lk_told = False
 _json = None
 
+# Wi-Fi link: the same link_send / link_recv without wires. They look like a UART to _link_poll.
+class _AirNow:                        # ESP32: ESP-NOW broadcast (no router needed)
+    def __init__(s, grp):
+        import network, espnow
+        w = network.WLAN(network.STA_IF)
+        w.active(True)
+        try:
+            w.disconnect()
+        except Exception:
+            pass
+        s.e = espnow.ESPNow()
+        s.e.active(True)
+        s.bc = b'\xff' * 6
+        try:
+            s.e.add_peer(s.bc)
+        except OSError:
+            pass
+        s.tag = ('PL' + grp + ':').encode()
+        s.q = b''
+        print('link: Wi-Fi (ESP-NOW) group', grp)
+
+    def any(s):
+        while True:
+            try:
+                h, m = s.e.irecv(0)
+            except OSError:
+                break
+            if not m:
+                break
+            if m[:len(s.tag)] == s.tag:
+                s.q += m[len(s.tag):]
+        return len(s.q)
+
+    def read(s, n):
+        d = s.q
+        s.q = b''
+        return d
+
+    def write(s, b):
+        n = 240 - len(s.tag)
+        for i in range(0, max(1, len(b)), n):
+            try:
+                s.e.send(s.bc, s.tag + b[i:i + n], False)
+            except OSError:
+                pass
+
+class _AirUdp:                        # Pico W: one board makes a Wi-Fi network, the other joins it
+    def __init__(s, grp):
+        import network, socket
+        ssid = 'pilua-' + grp
+        pw = 'pilua-link'
+        sta = network.WLAN(network.STA_IF)
+        sta.active(True)
+        s.peer = None
+        found = False
+        for tries in range(2):
+            try:
+                found = any(n[0] == ssid.encode() for n in sta.scan())
+            except OSError:
+                pass
+            if found:
+                break
+            _time.sleep_ms(_rnd.getrandbits(10) * 3)   # both switched on together: don't both host
+        if found:
+            sta.connect(ssid, pw)
+            t = _time.ticks_ms()
+            while not sta.isconnected() and _time.ticks_diff(_time.ticks_ms(), t) < 10000:
+                _time.sleep_ms(100)
+            if not sta.isconnected():
+                raise OSError('could not join ' + ssid)
+            s.peer = ('192.168.4.1', 4747)
+            print('link: joined Wi-Fi', ssid)
+        else:
+            sta.active(False)
+            ap = network.WLAN(network.AP_IF)
+            ap.config(essid=ssid, password=pw)
+            ap.active(True)
+            print('link: hosting Wi-Fi', ssid, '- switch on the other board')
+        s.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.s.bind(('0.0.0.0', 4747))
+        s.s.setblocking(False)
+        s.q = b''
+
+    def any(s):
+        while True:
+            try:
+                d, a = s.s.recvfrom(1024)
+            except OSError:
+                break
+            if s.peer is None or s.peer[0] != '192.168.4.1':
+                s.peer = a            # the host answers whoever joined
+            s.q += d
+        return len(s.q)
+
+    def read(s, n):
+        d = s.q
+        s.q = b''
+        return d
+
+    def write(s, b):
+        if s.peer is not None:
+            try:
+                s.s.sendto(b, s.peer)
+            except OSError:
+                pass
+
 def _link_setup(cfg):
     global _lk, _json
+    wifi = cfg.get('link_mode') == 'wifi'
     rx = cfg.get('link_rx')
-    if rx is None:
+    if rx is None and not wifi:
         return
     import json
     _json = json
+    if wifi:
+        grp = ''.join(ch for ch in str(cfg.get('link_group') or 'game') if ch.isalpha() or ch.isdigit())[:12] or 'game'
+        try:
+            _lk = _AirNow(grp) if _ESP else _AirUdp(grp)
+        except ImportError:
+            print('link: no Wi-Fi on this board (the Wi-Fi link needs an ESP32 or a Pico W / Pico 2 W)')
+            _lk = None
+        except Exception as e:
+            print('link: Wi-Fi:', e)
+            _lk = None
+        return
     from machine import UART
     try:
         if _MX:                       # Teensy: each Serial port has its own fixed pins
@@ -1089,6 +1282,7 @@ def link_connected():
 # tile_at("level1", px, py) is the sprite name at that spot (nil = empty),
 # set_tile("level1", px, py, "coin" / nil) changes it while the game runs.
 _maps = {}
+_mfront = {}
 _snames = None
 
 def load_maps(lst, solid=None):
@@ -1101,16 +1295,20 @@ def load_maps(lst, solid=None):
         m = lst.get(i)
         if m is None:
             break
-        w, h, c = int(m.get('w')), int(m.get('h')), m.get('cells')
-        if c[:1] == '@':                # the cells are in maps.bin (next to game.py) at this offset
-            b = bytearray(w * h)
-            with open('maps.bin', 'rb') as f:
-                f.seek(int(c[1:]))
-                f.readinto(b)
-        else:
-            b = bytearray(bytes.fromhex(c))
-        _maps[m.get('name')] = [w, h, int(m.get('t')), b]
+        w, h = int(m.get('w')), int(m.get('h'))
+        _maps[m.get('name')] = [w, h, int(m.get('t')), _mapcells(m.get('cells'), w * h)]
+        if m.get('front'):              # the front layer: drawn over the player with map(name, x, y, "front")
+            _mfront[m.get('name')] = _mapcells(m.get('front'), w * h)
         i += 1
+
+def _mapcells(c, n):
+    if c[:1] == '@':                    # the cells are in maps.bin (next to game.py) at this offset
+        b = bytearray(n)
+        with open('maps.bin', 'rb') as f:
+            f.seek(int(c[1:]))
+            f.readinto(b)
+        return b
+    return bytearray(bytes.fromhex(c))
 
 def _mapget(name):
     m = _maps.get(name)
@@ -1245,8 +1443,12 @@ def _pend():
         _pstep(False)
     _pdrawn = False
 
-def map_(name, x=0, y=0):
+def map_(name, x=0, y=0, layer=None):
     w, h, t, cells = _mapget(name)
+    if layer == 'front':
+        cells = _mfront.get(name)
+        if cells is None:
+            return
     x = int(x)
     y = int(y)
     c0 = max(0, (_cx - x) // t)
@@ -1819,6 +2021,80 @@ def save_data(k, v):
 def load_data(k, default=None):
     v = _sload().get(tostring(k))
     return default if v is None else v
+
+# high scores: a top 10 kept with the save data (save.json), so it stays after switching off
+def _hs():
+    v = _sload().get('_scores')
+    return [list(e) for e in v] if v.__class__ is list else []
+
+def add_score(name, score):
+    l = _hs()
+    score = score if score.__class__ in (int, float) else 0
+    i = 0
+    while i < len(l) and l[i][1] >= score:
+        i += 1
+    if i >= 10:
+        return None
+    l.insert(i, [tostring(name)[:8], score])
+    save_data('_scores', l[:10])
+    return i + 1
+
+def is_high_score(score):
+    l = _hs()
+    return score > 0 and (len(l) < 10 or score > l[-1][1])
+
+def high_scores():
+    return {i + 1: {'name': e[0], 'score': e[1]} for i, e in enumerate(_hs())}
+
+def clear_scores():
+    save_data('_scores', [])
+
+def draw_scores(x=0, y=0, c=7, n=10):
+    l = _hs()
+    for i in range(min(int(n), 10)):
+        if i < len(l):
+            nm, sc = l[i]
+            sc = tostring(sc)
+        else:
+            nm, sc = '---', '0'
+        s = ('%2d ' % (i + 1)) + (nm + '   ')[:max(3, len(nm))] + ' ' * max(1, 8 - len(sc)) + sc
+        print_(s, x, y + i * 8, c)
+
+# name_entry(x, y, c): three letters, arcade style. Up/down changes a letter, left/right moves,
+# A goes on (A on the last letter = done), B goes back. Gives the name when done, nil until then.
+_ne = None
+_ne_last = 'AAA'
+_ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 '
+
+def name_entry(x=0, y=0, c=7):
+    global _ne, _ne_last
+    if _ne is None:
+        _ne = [[_ABC.find(ch) if ch in _ABC else 0 for ch in _ne_last[:3]], 0]
+    ch, pos = _ne
+    if btnp(2):
+        ch[pos] = (ch[pos] + 1) % len(_ABC)
+    if btnp(3):
+        ch[pos] = (ch[pos] - 1) % len(_ABC)
+    if btnp(0) or btnp(5):
+        pos = max(0, pos - 1)
+    if btnp(1):
+        pos = min(2, pos + 1)
+    done = False
+    if btnp(4):
+        if pos == 2:
+            done = True
+        else:
+            pos += 1
+    _ne[1] = pos
+    for i in range(3):
+        print_(_ABC[ch[i]], x + i * 12, y, c, 2)
+        if i == pos and (_time.ticks_ms() // 250) % 2 == 0:
+            rectfill(x + i * 12, y + 12, 8, 2, c)
+    if done:
+        _ne = None
+        _ne_last = ''.join(_ABC[k] for k in ch)
+        return _ne_last.strip() or '???'
+    return None
 
 # neopixel(c) / neopixel(r, g, b) / neopixel(): the RGB LED some boards have (YD-RP2040: GP23)
 _npc = None

@@ -261,6 +261,7 @@
       { label: 'View Python output', fn: () => show('python') },
       '-',
       { label: 'Export ZIP', fn: () => $('#btnZip').click() },
+      { label: 'Export as web page (.html)', fn: () => exportWebPage() },
     ],
     edit: () => {
       const s = selected || currentTab();
@@ -959,7 +960,13 @@
   // ------------------------------------------------------------------ map editor
   // A map is a grid of tiles; each cell holds a sprite's name (or null = empty). In Lua:
   // map("level1", x, y) draws it, tile_at("level1", px, py) says which sprite is at a spot.
-  let mapTool = 'paint', mapTile = null, mapDown = 0, mapUndo = [];
+  let mapTool = 'paint', mapTile = null, mapDown = 0, mapUndo = [], mapLayer = 'back';
+  // the layer being painted: the back layer (cells) or the front layer (front: drawn over the player)
+  function layerCells(m) {
+    if (mapLayer !== 'front') return m.cells;
+    if (!m.front || m.front.length !== m.w * m.h) m.front = new Array(m.w * m.h).fill(null);
+    return m.front;
+  }
   function createMap() {
     const t = 8, w = Math.max(1, Math.floor(P.game.w / t)), h = Math.max(1, Math.floor(P.game.h / t));
     P.maps.push({ name: uniqueName(P.maps, 'level' + (P.maps.length + 1)), w, h, tile: t, cells: new Array(w * h).fill(null) });
@@ -969,7 +976,7 @@
   function renameInMaps(oldName, newName) {
     if (oldName === newName || !P.maps) return;
     if (P.solid) P.solid = P.solid.map(n => n === oldName ? newName : n);
-    for (const m of P.maps) for (let i = 0; i < m.cells.length; i++) if (m.cells[i] === oldName) m.cells[i] = newName;
+    for (const m of P.maps) for (const L of [m.cells, m.front || []]) for (let i = 0; i < L.length; i++) if (L[i] === oldName) L[i] = newName;
   }
   // a small canvas of a sprite's first frame, at its own pixel size (drawn scaled up)
   const mapThumbs = new Map();
@@ -1004,7 +1011,9 @@
     sb.hidden = !mapTile;
     $('#mapSolidName').textContent = mapTile || '';
     $('#mapSolidChk').checked = !!mapTile && P.solid.includes(mapTile);
+    $$('#mapLayers button').forEach(b => b.classList.toggle('on', b.dataset.ml === mapLayer));
     $('#mapUsage').textContent = 'map("' + m.name + '", 0, 0)   -- draw it\n' +
+      (m.front && m.front.some(v => v) ? 'map("' + m.name + '", 0, 0, "front")\n  -- after the player\n' : '') +
       'tile_at("' + m.name + '", x, y)  -- sprite name there\n  (nil = empty)\n' +
       'set_tile("' + m.name + '", x, y, "' + (mapTile || 'coin') + '")\nset_tile("' + m.name + '", x, y, nil)';
     drawMap();
@@ -1021,12 +1030,18 @@
     const ctx = cv.getContext('2d'); ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = P.palette[P.game.border] || '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
     const byName = new Map(P.sprites.map(s => [s.name, s]));
-    for (let r = 0; r < m.h; r++) for (let c = 0; c < m.w; c++) {
-      const n = m.cells[r * m.w + c]; if (!n) continue;
-      const s = byName.get(n);
-      if (!s) { ctx.fillStyle = '#e2473b'; ctx.fillRect(c * cs + cs / 4, r * cs + cs / 4, cs / 2, cs / 2); continue; }   // sprite was deleted
-      ctx.drawImage(sprCanvas(s), c * cs, r * cs, s.w / t * cs, s.h / t * cs);
+    // both layers; the one not being painted is see-through
+    for (const [L, front] of [[m.cells, false], [m.front, true]]) {
+      if (!L) continue;
+      ctx.globalAlpha = (mapLayer === 'front') === front ? 1 : front ? 0.4 : 0.45;
+      for (let r = 0; r < m.h; r++) for (let c = 0; c < m.w; c++) {
+        const n = L[r * m.w + c]; if (!n) continue;
+        const s = byName.get(n);
+        if (!s) { ctx.fillStyle = '#e2473b'; ctx.fillRect(c * cs + cs / 4, r * cs + cs / 4, cs / 2, cs / 2); continue; }   // sprite was deleted
+        ctx.drawImage(sprCanvas(s), c * cs, r * cs, s.w / t * cs, s.h / t * cs);
+      }
     }
+    ctx.globalAlpha = 1;
     if ($('#mapGrid').checked && cs >= 6) {
       ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1; ctx.beginPath();
       for (let c = 0; c <= m.w; c++) { ctx.moveTo(c * cs + 0.5, 0); ctx.lineTo(c * cs + 0.5, cv.height); }
@@ -1048,22 +1063,23 @@
     const erase = mapDown === 2 || mapTool === 'erase';
     const v = erase ? null : mapTile;
     if (!erase && !v) { toast('Make a sprite first, then pick it as a tile'); return; }
+    const L = layerCells(m);
     if (mapTool === 'fill' && !erase) {
-      const from = m.cells[i]; if (from === v) return;
+      const from = L[i]; if (from === v) return;
       const st = [i];
       while (st.length) {
-        const k = st.pop(); if (m.cells[k] !== from) continue;
-        m.cells[k] = v; const c = k % m.w, r = (k - c) / m.w;
+        const k = st.pop(); if (L[k] !== from) continue;
+        L[k] = v; const c = k % m.w, r = (k - c) / m.w;
         if (c > 0) st.push(k - 1); if (c < m.w - 1) st.push(k + 1); if (r > 0) st.push(k - m.w); if (r < m.h - 1) st.push(k + m.w);
       }
-    } else if (m.cells[i] === v) return;
-    else m.cells[i] = v;
+    } else if (L[i] === v) return;
+    else L[i] = v;
     drawMap(); save();
   }
   $('#mapCanvas').addEventListener('mousedown', (e) => {
     const m = P.maps[curMap]; if (!m) return;
     e.preventDefault();
-    mapUndo.push({ m, cells: m.cells.slice() }); if (mapUndo.length > 50) mapUndo.shift();
+    mapUndo.push({ m, cells: m.cells.slice(), front: m.front ? m.front.slice() : null }); if (mapUndo.length > 50) mapUndo.shift();
     mapDown = e.button === 2 ? 2 : 1; mapPaint(e);
   });
   $('#mapCanvas').addEventListener('mousemove', (e) => { if (mapDown && mapTool !== 'fill') mapPaint(e); });
@@ -1071,11 +1087,12 @@
   $('#mapCanvas').addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('keydown', (e) => {
     if (view === 'map' && (e.ctrlKey || e.metaKey) && e.key === 'z' && document.activeElement.tagName !== 'INPUT') {
-      e.preventDefault(); const u = mapUndo.pop(); if (u) { u.m.cells = u.cells; save(); drawMap(); }
+      e.preventDefault(); const u = mapUndo.pop(); if (u) { u.m.cells = u.cells; if (u.front) u.m.front = u.front; else delete u.m.front; save(); drawMap(); }
     }
   });
   window.addEventListener('resize', () => { if (view === 'map') drawMap(); });
   $('#mapGrid').onchange = () => drawMap();
+  $$('#mapLayers button').forEach(b => b.onclick = () => { mapLayer = b.dataset.ml; renderMapEditor(); });
   $('#mapName').oninput = (e) => {
     const m = P.maps[curMap]; if (!m) return;
     const n = e.target.value.replace(/[^A-Za-z0-9_\-]/g, '') || 'map';
@@ -1089,9 +1106,13 @@
     const m = P.maps[curMap]; if (!m) return;
     const mx = mapMax(); w = Math.max(1, Math.min(mx, Math.round(w) || m.w)); h = Math.max(1, Math.min(mx, Math.round(h) || m.h));
     if (w * h > 250 * 250 && !PicoExport.memoryReport(Object.assign({}, P, { maps: P.maps.map(x => x === m ? { w, h } : x) })).ok) toast('That map is too big for the RAM: tick PSRAM in Hardware if your Teensy has it');
-    const cells = new Array(w * h).fill(null);
-    for (let r = 0; r < Math.min(h, m.h); r++) for (let c = 0; c < Math.min(w, m.w); c++) cells[r * w + c] = m.cells[r * m.w + c];
-    m.w = w; m.h = h; m.cells = cells; save(); renderLists(); renderMapEditor();
+    const grow = (old) => {
+      const cells = new Array(w * h).fill(null);
+      for (let r = 0; r < Math.min(h, m.h); r++) for (let c = 0; c < Math.min(w, m.w); c++) cells[r * w + c] = old[r * m.w + c];
+      return cells;
+    };
+    const cells = grow(m.cells), front = m.front ? grow(m.front) : null;
+    m.w = w; m.h = h; m.cells = cells; if (front) m.front = front; save(); renderLists(); renderMapEditor();
   }
   $('#mapW').onchange = (e) => resizeMap(+e.target.value, P.maps[curMap].h);
   $('#mapH').onchange = (e) => resizeMap(P.maps[curMap].w, +e.target.value);
@@ -1332,13 +1353,18 @@
       </div>
       <h3>Two-player link (optional)</h3>
       <div class="grid">
+        ${teensy ? '' : sel('Link', 'link_mode', [['wire', 'Wires (TX / RX / GND)'], ['wifi', esp ? 'Wi-Fi (ESP-NOW, no router needed)' : 'Wi-Fi (Pico W / Pico 2 W)']])}
+        ${hw.link_mode === 'wifi' && !teensy ? `<label class="field"><span>Link group (the same on both boards)</span><input type="text" data-obj="hw" data-key="link_group" value="${String(hw.link_group || '').replace(/[^A-Za-z0-9]/g, '')}" placeholder="game" maxlength="12"></label>` : `
         ${num('Link RX pin', 'hw', 'link_rx', { ph: 'none' })}
-        ${esp ? num('Link TX pin', 'hw', 'link_tx', { ph: 'none' }) : teensy ? '' : num('Link TX pin', 'hw', 'link_tx', { ph: 'RX - 1' })}
+        ${esp ? num('Link TX pin', 'hw', 'link_tx', { ph: 'none' }) : teensy ? '' : num('Link TX pin', 'hw', 'link_tx', { ph: 'RX - 1' })}`}
       </div>
-      <div class="note">Wire two boards together for <code>link_send</code> / <code>link_recv</code>: this board's <b>TX</b> to the other's <b>RX</b>, <b>RX</b> to the other's <b>TX</b>, and <b>GND</b> to <b>GND</b>.
+      ${hw.link_mode === 'wifi' && !teensy ? `<div class="note">Wi-Fi link: the same <code>link_send</code> / <code>link_recv</code> with no wires. Put the same game with the same <b>link group</b> on both boards.
+        ${esp ? 'ESP32 boards talk straight to each other with ESP-NOW (no router, no password, about 100 m).'
+          : 'Pico W: the first board switched on makes a little Wi-Fi network called <code>pilua-' + (String(hw.link_group || '').replace(/[^A-Za-z0-9]/g, '') || 'game') + '</code>, the second joins it (a few seconds at the start). It needs the Pico W firmware (RPI_PICO_W), not the plain Pico one.'}
+        In the preview, run the game in two PiLua tabs: they are linked to each other.</div>` : `<div class="note">Wire two boards together for <code>link_send</code> / <code>link_recv</code>: this board's <b>TX</b> to the other's <b>RX</b>, <b>RX</b> to the other's <b>TX</b>, and <b>GND</b> to <b>GND</b>.
         ${teensy ? 'Teensy: pick a Serial port by its RX pin (0, 7, 15, 16, 21, 25, 28 or 34); its TX pin is the one printed next to it (1, 8, 14, 17, 20, 24, 29, 35).'
           : esp ? 'ESP32: any two free pins.' : 'Pico: an RX pin of a UART (GP1, 13, 17, 29 or GP5, 9, 21, 25); TX is the pin before it unless you set one. Not the same UART as a mouse bridge.'}
-        In the preview, run the game in two PiLua tabs: they are linked to each other.</div>
+        In the preview, run the game in two PiLua tabs: they are linked to each other.</div>`}
       ${esp ? '' : `<h3>USB mouse (optional)</h3>
       <div class="grid">
         ${sel('Mouse', 'mouse', [['', 'No mouse'], ['usb', teensy ? 'USB host port: mouse + keyboard (PiLua Teensy firmware)' : 'Wired to this board (PiLua mouse firmware)'], ['bridge', 'Through a bridge board (UART)']])}
@@ -1383,7 +1409,8 @@
         else v = /^\d+$/.test(inp.value) ? +inp.value : inp.value;
         if (inp.dataset.obj === 'game' && v === null) return;
         obj[k] = v;
-        if (inp.dataset.obj === 'hw' && k !== 'board' && k !== 'overclock' && !k.startsWith('mouse')) hw.preset = '';
+        if (inp.dataset.obj === 'hw' && k !== 'board' && k !== 'overclock' && !k.startsWith('mouse') && !k.startsWith('link')) hw.preset = '';
+        if (k === 'link_group') obj[k] = String(v).replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
         if (k === 'board') useBoardPins(hw, true);
         // the Teensy's SPI buses have fixed clock and data pins
         if (k === 'spi' && PicoExport.isTeensy(hw.board)) Object.assign(hw, v === 1 ? { sck: 27, mosi: 26 } : { sck: 13, mosi: 11 });
@@ -1726,6 +1753,28 @@
     download(PicoExport.zip(files), safeName() + '_pico.zip');
     log('saved the zip. copy everything in it onto the pico, keeping the games folder (Thonny works).', 'ok');
   };
+
+  // ---- export as a web page: one .html file with the game, the preview engine and a player in it.
+  // It plays in any browser (also phones, with on-screen buttons), with no PiLua and no internet needed.
+  async function exportWebPage() {
+    let js;
+    try { js = Transpiler.toJS(PicoExport.scriptsOf(P)).code; }
+    catch (e) { log('can\'t export: ' + (e.luaMsg || e.message), 'err'); show('code'); return; }
+    const src = (f) => { const s = document.querySelector('script[src*="' + f + '"]'); return s ? s.src : 'js/' + f; };
+    let font, rt;
+    try {
+      [font, rt] = await Promise.all(['font.js', 'runtime_js.js'].map(f => fetch(src(f)).then(r => { if (!r.ok) throw new Error(f + ': ' + r.status); return r.text(); })));
+    } catch (e) { log('can\'t export: could not read the engine (' + e.message + ')', 'err'); return; }
+    const data = {
+      name: P.name || 'game', palette: P.palette, transparent: P.transparent,
+      game: { w: P.game.w, h: P.game.h, fps: P.game.fps || 30 },
+      sprites: P.sprites.map(s => ({ name: s.name, w: s.w, h: s.h, fps: s.fps, frames: s.frames })),
+      code: js,
+    };
+    const html = PicoExport.webPage(data, font, rt);
+    download(new Blob([html], { type: 'text/html' }), safeName() + '.html');
+    log('saved ' + safeName() + '.html: open it in any browser to play (send it to friends, or put it on a website). On phones it shows touch buttons.', 'ok');
+  }
 
   // ------------------------------------------------------------------ serial / upload
   const serial = new PicoExport.PicoSerial((t) => { con.appendChild(document.createTextNode(t.replace(/\r/g, ''))); con.scrollTop = con.scrollHeight; watchBoardText(t); });
@@ -2116,7 +2165,8 @@
       ['mid(a, b, c) / clamp(v, lo, hi)', 'Middle value / limit v to a range.'],
       ['dist(x1, y1, x2, y2)', 'Distance between two points.'],
       ['touching("player", px, py, "coin", cx, cy)', 'true when the two sprites overlap (it uses each sprite\'s own size). <code>collide(...)</code> does the same for boxes you give the size of.'],
-      ['map("level1", x, y)', 'Draw a map from the map editor (Maps in the sidebar). Only the part on screen is drawn; <code>camera()</code> scrolls it.'],
+      ['map("level1", x, y)', 'Draw a map from the map editor (Maps in the sidebar). Only the part on screen is drawn; <code>camera()</code> scrolls it. Tiles with an animated sprite animate by themselves.'],
+      ['map("level1", x, y, "front")', 'Draw the map\'s <b>front layer</b> (paint it with Layer: Front in the map editor): call it after drawing the player so they walk behind trees, pillars and bridges. Collisions and <code>tile_at</code> use the back layer.'],
       ['tile_at("level1", x, y)', 'The sprite name at that pixel of the map, or nil when it\'s empty: <code>if tile_at("level1", px, py) == "wall" then</code>. (For a map drawn at 0, 0.)'],
       ['set_tile("level1", x, y, "coin")', 'Change a tile while the game runs; <code>nil</code> empties it (e.g. a collected coin).'],
       ['x, y = move_and_collide("level1", x, y, dx, dy, [w], [h])', 'Move a w×h box (default: one tile) by dx, dy and stop it at <b>solid</b> tiles (tick "solid" for a tile in the map editor). Also returns hit_x, hit_y: <code>x, y, hitx, hity = move_and_collide(...)</code>, e.g. hit_y while falling = on the ground.'],
@@ -2132,7 +2182,13 @@
       ['sound_playing(["music"])', 'True while a sound effect (or with "music": the music) is still playing.'],
       ['link_send(value)', 'Two-player link: send a number, string, true/false or a table to the other board (wired TX/RX/GND, pins in Hardware settings). In the preview it goes to PiLua in another tab.'],
       ['link_recv()', 'The next value the other board sent, or nil if nothing new came. Read it every frame: <code>local m = link_recv() while m do ... m = link_recv() end</code>'],
-      ['link_connected()', 'True while the other board is there (it says hello twice a second by itself).'],
+      ['link_connected()', 'True while the other board is there (it says hello twice a second by itself). With <b>Link: Wi-Fi</b> in Hardware settings it works without wires (ESP32 boards and the Pico W).'],
+      ['spr_rot("ship", x, y, angle, [scale])', 'Draw a sprite turned clockwise by <code>angle</code> degrees around its middle, and <code>scale</code> times bigger (2 = double). On the board each turned picture is worked out once and kept, so the first frame at a new angle is a bit slower.'],
+      ['spr_scale("coin", x, y, scale)', 'Draw a sprite bigger (2, 3 ...) or smaller (0.5) around the same middle.'],
+      ['add_score(name, score)', 'High scores: put a score in the top 10 that is saved on the board (it stays after switching off). Gives its place 1-10, or nil if it was too low.'],
+      ['is_high_score(score)', 'true if the score would get into the top 10: then ask for a name.'],
+      ['name = name_entry(x, y, [colour])', 'Arcade-style 3-letter name entry. Call it every frame in _draw: up/down change the letter, left/right move, A goes on. It gives the name when A is pressed on the last letter, nil until then: <code>local n = name_entry(40, 60) if n then add_score(n, score) end</code>'],
+      ['draw_scores(x, y, [colour])', 'Draw the top-10 table. <code>high_scores()</code> gives it as a list of {name=, score=}; <code>clear_scores()</code> empties it.'],
       ['lerp(a, b, t)', 'The value t of the way from a to b (0 = a, 1 = b, 0.5 = halfway). Every frame, <code>z = lerp(z, target, 0.1)</code> glides z smoothly to target: great for smooth zooms, cameras and health bars.'],
       ['a +/- 5 b  /  near(a, b, 5)', 'true when a is within 5 of b (between b - 5 and b + 5). <code>if player.x +/- 5 coin.x then</code>. You can also type <code>±</code>.'],
       ['x, y = move_towards(x, y, tx, ty, speed)', 'Move a point a step of <code>speed</code> straight towards (tx, ty); it stops exactly on it. <code>v = move_towards(v, target, speed)</code> does the same for one number.'],

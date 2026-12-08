@@ -93,6 +93,8 @@
       buzzer2: hw.buzzer2 ?? null,
       link_rx: hw.link_rx ?? null,
       link_tx: hw.link_tx ?? null,
+      link_mode: hw.link_mode === 'wifi' ? 'wifi' : 'wire',
+      link_group: hw.link_group || null,
       game_w: project.game.w, game_h: project.game.h, scale: project.game.scale || 1, fps: project.game.fps, border: project.game.border,
       palette: project.palette.map(hex565), transparent: project.transparent, sprites: 'sprites.bin',
     };
@@ -345,16 +347,20 @@
     const maps = (project.maps || []).filter(m => m && m.w > 0 && m.h > 0);
     if (!maps.length) return null;
     const idx = new Map(project.sprites.map((s, i) => [s.name, Math.min(255, i + 1)]));
-    const items = maps.map(m => {
-      let cells;
+    const enc = (m, L) => {
       if (bin) {
-        cells = '@' + bin.length;
-        for (let i = 0; i < m.w * m.h; i++) bin.push(m.cells[i] ? (idx.get(m.cells[i]) || 0) : 0);
-      } else {
-        cells = '';
-        for (let i = 0; i < m.w * m.h; i++) { const v = m.cells[i] ? (idx.get(m.cells[i]) || 0) : 0; cells += (v < 16 ? '0' : '') + v.toString(16); }
+        const at = '@' + bin.length;
+        for (let i = 0; i < m.w * m.h; i++) bin.push(L[i] ? (idx.get(L[i]) || 0) : 0);
+        return at;
       }
-      return '  {name = "' + String(m.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", w = ' + m.w + ', h = ' + m.h + ', t = ' + (m.tile || 8) + ', cells = "' + cells + '"}';
+      let cells = '';
+      for (let i = 0; i < m.w * m.h; i++) { const v = L[i] ? (idx.get(L[i]) || 0) : 0; cells += (v < 16 ? '0' : '') + v.toString(16); }
+      return cells;
+    };
+    const items = maps.map(m => {
+      // the front layer (drawn over the player) only when something is painted on it
+      const front = Array.isArray(m.front) && m.front.length === m.w * m.h && m.front.some(v => v) ? ', front = "' + enc(m, m.front) + '"' : '';
+      return '  {name = "' + String(m.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", w = ' + m.w + ', h = ' + m.h + ', t = ' + (m.tile || 8) + ', cells = "' + enc(m, m.cells) + '"' + front + '}';
     });
     const solid = (project.solid || []).filter(n => idx.has(n)).join(',');
     return { name: 'maps', code: '-- made by PiLua from the map editor\nload_maps({\n' + items.join(',\n') + '\n}' + (solid ? ', "' + solid + '"' : '') + ')\n' };
@@ -528,7 +534,7 @@
     // the frame being drawn + a copy of the last one sent (to send only what changed) + the send buffer
     const fbKB = (project.game.w * project.game.h * 2 * 2 + 10240) / 1024;
     const sprKB = buildSpritesBin(project).length / 1024;
-    const mapKB = (project.maps || []).reduce((s, m) => s + m.w * m.h, 0) / 1024;      // one byte a cell (read from maps.bin)
+    const mapKB = (project.maps || []).reduce((s, m) => s + m.w * m.h * (Array.isArray(m.front) && m.front.some(v => v) ? 2 : 1), 0) / 1024;      // one byte a cell per layer (read from maps.bin)
     // a PSRAM chip soldered under a Teensy 4.1: MicroPython adds its 8 MB to the heap by itself
     const heap = BOARDS[project.hardware.board].heapKB + (isTeensy(project.hardware.board) && project.hardware.psram ? 8192 : 0);
     return { fbKB, sprKB, mapKB, heap, ok: fbKB + sprKB + mapKB + 40 < heap };
@@ -831,5 +837,126 @@
   // MicroPython's own USB id (Teensy 4.x) and PJRC (Teensy)
   PicoSerial.FILTERS = [0x2E8A, 0x303A, 0x10C4, 0x1A86, 0x0403, 0xF055, 0x16C0].map(v => ({ usbVendorId: v }));
 
-  global.PicoExport = { scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode };
+  // One .html file that plays the game: the font + preview engine (as text), the compiled game and a small player.
+  function webPage(data, fontJs, runtimeJs) {
+    const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    const inScript = (s) => String(s).replace(/<\/(script)/gi, '<\\/$1');
+    const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/[\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16));
+    const player = `(function () {
+  'use strict';
+  var D = GAME, cv = document.getElementById('scr'), msg = document.getElementById('msg');
+  var KEYS = { ArrowLeft: 0, ArrowRight: 1, ArrowUp: 2, ArrowDown: 3, KeyZ: 4, KeyX: 5, KeyA: 6, KeyS: 7, Space: 8 };
+  var MB = { 0: 1, 2: 2, 1: 4 };
+  function say(t) { msg.textContent = t; }
+  cv.width = D.game.w; cv.height = D.game.h;
+  function fit() {
+    var pad = matchMedia('(pointer:coarse)').matches ? 200 : 60;
+    var k = Math.max(1, Math.floor(Math.min((innerWidth - 16) / D.game.w, (innerHeight - pad) / D.game.h)));
+    cv.style.width = D.game.w * k + 'px'; cv.style.height = D.game.h * k + 'px';
+  }
+  fit(); addEventListener('resize', fit);
+  var m, G = PicoRuntimeJS.RT.$G, fns, game, scene = null;
+  try {
+    m = new PicoRuntimeJS.Machine({
+      w: D.game.w, h: D.game.h, palette: D.palette, transparent: D.transparent,
+      sprites: D.sprites.map(function (s) { return { name: s.name, w: s.w, h: s.h, fps: s.fps, frames: s.frames.map(function (f) { return Uint8Array.from(f); }) }; }),
+      log: function (t) { console.log(String(t)); }, clock: 125, onHw: function () { }, saveName: 'web-' + D.name,
+    });
+    G.c = 0;
+    var g = PicoRuntimeJS.compileGame(D.code)(m.api, PicoRuntimeJS.RT);
+    game = { u: g._update || g.update, d: g._draw || g.draw, get: g.$get };
+    fns = { u: game.u, d: game.d };
+    var init = g._init || g.init;
+    if (init) { G.c = 0; init(); }
+  } catch (e) { say('This game has an error: ' + (e.luaMsg || e.message)); return; }
+  var ctx = cv.getContext('2d'), img = ctx.createImageData(D.game.w, D.game.h);
+  function step() {
+    m.poll();
+    if (m.scene !== scene) {
+      scene = m.scene;
+      if (scene === null) fns = { u: game.u, d: game.d };
+      else { fns = { u: game.get(scene + '_update'), d: game.get(scene + '_draw') }; var fi = game.get(scene + '_init'); if (fi) { G.c = 0; fi(); } }
+    }
+    G.c = 0; if (fns.u) fns.u();
+    G.c = 0; if (fns.d) fns.d();
+    m.endFrame();
+  }
+  function paint() {
+    var fb = m.fb, d = img.data, rgb = m.palette;
+    for (var i = 0; i < fb.length; i++) { var c = rgb[fb[i]]; d[i * 4] = c[0]; d[i * 4 + 1] = c[1]; d[i * 4 + 2] = c[2]; d[i * 4 + 3] = 255; }
+    ctx.putImageData(img, 0, 0);
+  }
+  var ms = 1000 / (D.game.fps || 30), last = performance.now(), acc = 0, dead = false;
+  function loop(now) {
+    acc += Math.min(now - last, 250); last = now;
+    var did = false;
+    while (acc >= ms) {
+      acc -= ms; did = true;
+      try { step(); } catch (e) { say('The game stopped: ' + (e.luaMsg || e.message)); dead = true; m.silence && m.silence(); return; }
+    }
+    if (did) paint();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+  addEventListener('keydown', function (e) { if (e.code in KEYS) { m.keys |= 1 << KEYS[e.code]; e.preventDefault(); } });
+  addEventListener('keyup', function (e) { if (e.code in KEYS) m.keys &= ~(1 << KEYS[e.code]); });
+  addEventListener('blur', function () { m.keys = 0; m.mkeys = 0; });
+  function mouse(e) { var r = cv.getBoundingClientRect(); m.mouseMove((e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height); }
+  addEventListener('mousemove', mouse);
+  cv.addEventListener('mousedown', function (e) { if (!(e.button in MB)) return; e.preventDefault(); mouse(e); m.mkeys |= MB[e.button]; m.mclick |= MB[e.button]; });
+  addEventListener('mouseup', function (e) { if (e.button in MB) m.mkeys &= ~MB[e.button]; });
+  cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  // touch buttons (phones and tablets)
+  Array.prototype.forEach.call(document.querySelectorAll('[data-b]'), function (b) {
+    var bit = 1 << +b.getAttribute('data-b');
+    function on(e) { e.preventDefault(); m.keys |= bit; b.className = 'down'; }
+    function off(e) { e.preventDefault(); m.keys &= ~bit; b.className = ''; }
+    b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off);
+    b.addEventListener('pointercancel', off); b.addEventListener('pointerleave', off);
+  });
+})();`;
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>${esc(data.name)}</title>
+<style>
+html, body { margin: 0; height: 100%; background: #111; color: #aaa; font: 13px system-ui, sans-serif; }
+body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; overflow: hidden; }
+canvas { image-rendering: pixelated; image-rendering: crisp-edges; background: #000; touch-action: none; }
+#msg { color: #f77; max-width: 90vw; white-space: pre-wrap; }
+.pad { display: none; gap: 40px; align-items: center; user-select: none; -webkit-user-select: none; }
+.pad button { width: 58px; height: 58px; border: 0; border-radius: 50%; background: #2c2c34; color: #ddd; font: bold 18px system-ui; touch-action: none; }
+.pad button.down { background: #4c8dff; color: #fff; }
+.dpad { display: grid; grid-template-columns: repeat(3, 58px); grid-template-rows: repeat(3, 58px); }
+.dpad button { border-radius: 12px; }
+.ab { display: flex; gap: 14px; transform: rotate(-20deg); }
+@media (pointer: coarse) { .pad { display: flex; } .keys { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="scr"></canvas>
+<div class="pad">
+  <div class="dpad"><span></span><button data-b="2">&#9650;</button><span></span><button data-b="0">&#9664;</button><span></span><button data-b="1">&#9654;</button><span></span><button data-b="3">&#9660;</button><span></span></div>
+  <div class="ab"><button data-b="5">B</button><button data-b="4">A</button></div>
+</div>
+<div class="keys">Arrow keys move &middot; Z = A &middot; X = B &middot; A / S = X / Y</div>
+<div id="msg"></div>
+<script>
+${inScript(fontJs)}
+</script>
+<script>
+${inScript(runtimeJs)}
+</script>
+<script>
+var GAME = ${json};
+${player}
+</script>
+</body>
+</html>
+`;
+  }
+
+  global.PicoExport = { webPage, scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode };
 })(typeof window !== 'undefined' ? window : globalThis);
