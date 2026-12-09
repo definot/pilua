@@ -119,6 +119,13 @@ window.PFDictionary = [
     u: ['Calibrating a touchscreen (Hardware settings)', 'Checking the touch wiring works'],
     e: 'function _update()\n  print(touch_raw())   -- touch each edge, read the console\nend' },
 
+  { n: 'touch_button', s: 'touch_button(name, x, y, w, h, [label])', c: 'Mouse and touch', d: 'Call it in _draw: draws a button on the screen, and touching it presses that button ("left" "a" ...). Gives true while held.',
+    u: ['Playing button games on a screen with no buttons wired', 'Arrow pads on a touchscreen', 'Phone-style controls'],
+    e: 'touch_button("left", 2, 100, 18, 18, "<")\ntouch_button("right", 22, 100, 18, 18, ">")\ntouch_button("a", 100, 100, 26, 18, "JUMP")' },
+  { n: 'touch_calibrate', s: 'touch_calibrate()', c: 'Mouse and touch', d: 'Shows 4 crosses to tap with the pen so it lines up with the screen. The board does it by itself the first time; this does it again.',
+    u: ['A "calibrate touch" option in a settings menu'],
+    e: 'if button("a") and button("b") then touch_calibrate() end' },
+
   // ---------------------------------------------------------------- maps
   { n: 'map', s: 'map(name, x, y, ["front"])', c: 'Maps', d: 'Draws a map from the map editor. With "front" it draws the front layer, to draw over the player.',
     u: ['Levels made of tiles', 'Trees and bridges the player walks behind', 'Backgrounds'],
@@ -252,9 +259,18 @@ window.PFDictionary = [
     e: 'if collide(bx, by, 2, 2, px, py, 4, 16) then bvx = -bvx end' },
 
   // ---------------------------------------------------------------- saving and scores
-  { n: 'save_data', s: 'save_data(name, value)', c: 'Saving', d: 'Keeps a number, text or true/false even after switching off.',
-    u: ['The best score', 'Which level you reached', 'Settings like sound on/off'],
-    e: 'save_data("level", level)' },
+  { n: 'save_data', s: 'save_data(name, value)', c: 'Saving', d: 'Keeps a number, text, true/false or a table even after switching off.',
+    u: ['The best score', 'Which level you reached', 'An inventory or the player\'s position', 'Settings like sound on/off'],
+    e: 'save_data("level", level)\nsave_data("bag", { "sword", "key", gold = 30 })' },
+  { n: 'save_slot', s: 'save_slot([n])', c: 'Saving', d: 'From now on save_data / load_data use save slot n. save_slot() goes back to no slot.',
+    u: ['"Continue: slot 1 / 2 / 3" menus', 'One save per player', 'A fresh game without losing the old one'],
+    e: 'save_slot(2)\nsave_data("level", level)' },
+  { n: 'slot_used', s: 'slot_used(n)', c: 'Saving', d: 'true if save slot n has something saved in it.',
+    u: ['Showing "EMPTY" or "SLOT 1" in a load menu'],
+    e: 'for i = 1, 3 do\n  if slot_used(i) then print("SLOT " .. i, 10, 10 + i * 10, 7) else print("EMPTY", 10, 10 + i * 10, 5) end\nend' },
+  { n: 'clear_slot', s: 'clear_slot(n)', c: 'Saving', d: 'Deletes everything saved in slot n.',
+    u: ['"Delete save" in a menu', 'Starting a new game in a used slot'],
+    e: 'clear_slot(1)' },
   { n: 'load_data', s: 'load_data(name, default)', c: 'Saving', d: 'Reads a saved value back (default if nothing was saved yet).',
     u: ['Continuing where you stopped', 'Showing the best score on the title screen'],
     e: 'level = load_data("level", 1)' },

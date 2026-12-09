@@ -88,7 +88,7 @@
     const hw = project.hardware;
     const cfg = {
       driver: hw.driver, width: hw.width, height: hw.height, rotation: hw.rotation, offx: hw.offx, offy: hw.offy,
-      invert: hw.invert, bgr: hw.bgr, spi: hw.spi, sck: hw.sck, mosi: hw.mosi, cs: hw.cs, dc: hw.dc,
+      invert: hw.invert, bgr: hw.bgr, mirror: !!hw.mirror, spi: hw.spi, sck: hw.sck, mosi: hw.mosi, cs: hw.cs, dc: hw.dc,
       rst: hw.rst, bl: hw.bl, baud: hw.baud, buttons: hw.buttons,
       mouse_dp: mouseMode(hw) === 'usb' ? (isTeensy(hw.board) ? -1 : (hw.mouse_dp ?? 26)) : null,   // Teensy: its USB host port, no pins
       mouse_rx: mouseMode(hw) === 'bridge' ? (hw.mouse_rx ?? 1) : null,
@@ -102,7 +102,9 @@
       touch: hw.touch === 'xpt2046' ? 'xpt2046' : null,
       touch_clk: hw.touch_clk ?? touchPins(hw.board)[0], touch_din: hw.touch_din ?? touchPins(hw.board)[1], touch_do: hw.touch_do ?? touchPins(hw.board)[2],
       touch_cs: hw.touch_cs ?? touchPins(hw.board)[3], touch_irq: hw.touch_irq ?? null,
-      touch_cal: [hw.touch_x0 ?? 200, hw.touch_x1 ?? 3900, hw.touch_y0 ?? 200, hw.touch_y1 ?? 3900, hw.touch_swap ? 1 : 0],
+      // numbers typed in by hand; none = the board shows its 4 crosses to tap at the first start
+      touch_cal: [hw.touch_x0, hw.touch_x1, hw.touch_y0, hw.touch_y1].some(v => v !== undefined && v !== null && v !== '')
+        ? [hw.touch_x0 ?? 200, hw.touch_x1 ?? 3900, hw.touch_y0 ?? 200, hw.touch_y1 ?? 3900, hw.touch_swap ? 1 : 0] : null,
       link_group: hw.link_group || null,
       game_w: project.game.w, game_h: project.game.h, scale: project.game.scale || 1, fps: project.game.fps, border: project.game.border,
       palette: project.palette.map(hex565), transparent: project.transparent, sprites: 'sprites.bin',
@@ -793,9 +795,9 @@
     async screenTest(cfg, engineFiles, log) {
       await this.enterRaw();
       try {
-        const has = (await this.exec("import os\nprint('pge.py' in os.listdir())")).trim();
-        if (has !== 'True') {
-          log('the board has no PiLua engine yet: copying it over first (only needed once)...');
+        const size = (await this.exec("import os\ntry:\n print(os.stat('pge.py')[6])\nexcept OSError:\n print(-1)")).trim();
+        if (Number(size) !== engineFiles[0].data.length) {
+          log(size === '-1' ? 'the board has no PiLua engine yet: copying it over first (only needed once)...' : 'updating the PiLua engine on the board first...');
           for (const f of engineFiles) await this.writeFile(f.name, f.data);
         }
         const code = [
@@ -803,14 +805,21 @@
           'gc.collect()',
           'pge.setup(' + JSON.stringify(cfg).replace(/\bnull\b/g, 'None').replace(/\btrue\b/g, 'True').replace(/\bfalse\b/g, 'False') + ')',
           'W, H = pge.SCREEN_W, pge.SCREEN_H',
-          'pge.cls(0)',
-          'for i in range(8):',
-          '    pge.rectfill(i * W // 8, 0, W // 8 + 1, H * 2 // 3, i + 8)',
-          'pge.rect(0, 0, W, H, 7)',
-          'pge.line(0, 0, W - 1, H - 1, 6)',
-          'pge.line(W - 1, 0, 0, H - 1, 6)',
-          "pge.print_('PILUA SCREEN TEST', 2, H * 2 // 3 + 3, 7)",
-          "pge.print_(str(W) + 'x' + str(H), 2, H * 2 // 3 + 10, 10)",
+          'fb, sw = pge._fbuf, pge._sw',
+          'fb.fill(0)',                                              // true black (not the palette's)
+          'fb.rect(0, 0, W, H, sw(0xFFFF))',
+          "pge.print_('TOP', 4, 4, 7, 2)",                          // top-left corner
+          'y = 8',
+          'fb.hline(W // 2, y, W // 2 - 6, sw(0xFFE0))',            // an arrow pointing right
+          'fb.line(W - 6, y, W - 11, y - 4, sw(0xFFE0))',
+          'fb.line(W - 6, y, W - 11, y + 4, sw(0xFFE0))',
+          "pge.print_('RIGHT', W - 28, 14, 10)",
+          'bw = (W - 8) // 3',
+          'by = H // 2 - 8',
+          "for i, (c, n) in enumerate(((0xF800, 'RED'), (0x07E0, 'GREEN'), (0x001F, 'BLUE'))):",
+          '    fb.fill_rect(4 + i * bw, by, bw - 2, 14, sw(c))',
+          '    pge.print_(n, 4 + i * bw, by + 17, 7)',
+          "pge.print_('BACKGROUND: BLACK', 4, H - 9, 6)",
           'pge._show()',
           "print('shown')",
         ].join('\n');
@@ -823,7 +832,7 @@
         this.buf = '';
       }
       // leave the picture up for a few seconds, then restart the board's own program
-      setTimeout(() => { this.write('\x04').catch(() => { }); }, 6000);
+      setTimeout(() => { this.write('\x04').catch(() => { }); }, 12000);
     }
 
     async deleteFile(name) {

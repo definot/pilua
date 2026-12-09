@@ -55,12 +55,28 @@
     delete s.pixels;
     s.fps = Math.max(1, Math.min(60, Math.round(s.fps) || 8));
     Object.defineProperty(s, '_cur', { value: 0, writable: true, enumerable: false, configurable: true });
+    Object.defineProperty(s, '_layer', { value: 0, writable: true, enumerable: false, configurable: true });
+    if (Array.isArray(s.layers) && (!s.layers.length || s.layers.some(L => !Array.isArray(L.frames) || L.frames.length !== s.frames.length))) delete s.layers;
+    // with layers, the tools draw on the chosen layer; s.frames is all the visible layers put together
     Object.defineProperty(s, 'pixels', {
-      get() { return this.frames[Math.min(this._cur, this.frames.length - 1)]; },
-      set(v) { this.frames[Math.min(this._cur, this.frames.length - 1)] = v; },
+      get() { const f = this.layers ? this.layers[Math.min(this._layer, this.layers.length - 1)].frames : this.frames; return f[Math.min(this._cur, f.length - 1)]; },
+      set(v) { const f = this.layers ? this.layers[Math.min(this._layer, this.layers.length - 1)].frames : this.frames; f[Math.min(this._cur, f.length - 1)] = v; },
       enumerable: false, configurable: true,
     });
     return s;
+  }
+  // sprite layers: put the visible layers together (bottom first) into s.frames, which the game uses
+  function composeLayers(s) {
+    if (!s.layers) return;
+    s.frames = s.layers[0].frames.map((_, k) => {
+      const out = new Array(s.w * s.h).fill(P.transparent);
+      for (const L of s.layers) {
+        if (L.hidden) continue;
+        const f = L.frames[k];
+        for (let i = 0; i < out.length; i++) if (f[i] !== P.transparent) out[i] = f[i];
+      }
+      return out;
+    });
   }
   let saveTimer = null;
   // the version: bump MAJOR.MINOR by hand for big releases; the build number is the ?v= of the files
@@ -68,6 +84,7 @@
   const VERSION = '1.1 (build ' + BUILD + ')';
   let mpHook = null;          // multiplayer: told about every change, so it can send it on
   function save() {
+    for (const s of P.sprites || []) if (s.layers) composeLayers(s);
     if (mpHook) mpHook();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => { try { localStorage.setItem(STORE_KEY, JSON.stringify(P)); } catch (e) { } }, 300);
@@ -570,6 +587,8 @@
 
   function drawSprite() {
     const s = P.sprites[curSprite]; if (!s) return;
+    composeLayers(s);
+    const shown = s.frames[s._cur] || s.pixels;
     const cell = 512 / Math.max(s.w, s.h);
     sctx.clearRect(0, 0, 512, 512);
     // onion skin: the previous frame, faint, underneath
@@ -584,7 +603,7 @@
       sctx.globalAlpha = 1;
     }
     for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
-      const v = s.pixels[y * s.w + x];
+      const v = shown[y * s.w + x];
       if (v === P.transparent) continue;
       sctx.fillStyle = P.palette[v]; sctx.fillRect(x * cell, y * cell, cell, cell);
     }
@@ -600,8 +619,9 @@
     for (let i = 8; i < s.w; i += 8) { sctx.beginPath(); sctx.moveTo(i * cell + .5, 0); sctx.lineTo(i * cell + .5, SH); sctx.stroke(); }
     for (let i = 8; i < s.h; i += 8) { sctx.beginPath(); sctx.moveTo(0, i * cell + .5); sctx.lineTo(SW, i * cell + .5); sctx.stroke(); }
     if (SW < 512 || SH < 512) { sctx.strokeStyle = 'rgba(255,255,255,0.35)'; sctx.strokeRect(.5, .5, SW - 1, SH - 1); }
-    if (!playing) drawPreview(s, s.pixels);
+    if (!playing) drawPreview(s, shown);
     renderFrames(s);
+    renderLayers(s);
     $('#sprUsage').textContent = s.frames.length > 1
       ? 'spr("' + s.name + '", x, y) plays the animation; spr("' + s.name + '.' + (s._cur + 1) + '", x, y) draws just this frame'
       : 'spr("' + s.name + '", x, y)  or  spr(' + curSprite + ', x, y)';
@@ -641,6 +661,62 @@
     }
   }
 
+  // ------------------------------------------------------------------ sprite layers
+  // A sprite can have layers (e.g. body, clothes, a hat): you draw on one layer at a time, the others
+  // stay as they are. The game gets all the visible layers put together, so nothing changes there.
+  function renderLayers(s) {
+    const box = $('#layerList'); if (!box) return;
+    box.textContent = '';
+    if (!s.layers) {
+      box.innerHTML = '<div class="small muted">No layers: the whole sprite is one picture. <b>+ Layer</b> adds one on top.</div>';
+    } else {
+      for (let i = s.layers.length - 1; i >= 0; i--) {
+        const L = s.layers[i];
+        const row = document.createElement('div');
+        row.className = 'layerrow' + (i === s._layer ? ' on' : '');
+        const eye = document.createElement('button');
+        eye.className = 'eye'; eye.textContent = L.hidden ? '\u25CB' : '\u25C9'; eye.title = L.hidden ? 'Hidden (not in the game either): click to show' : 'Click to hide this layer';
+        eye.onclick = (e) => { e.stopPropagation(); pushUndo(s); L.hidden = !L.hidden; save(); drawSprite(); renderLists(); };
+        const c = thumb(s, 24, L.frames[s._cur]); const side = 24 / Math.max(s.w, s.h);
+        c.style.width = s.w * side + 'px'; c.style.height = s.h * side + 'px';
+        const n = document.createElement('span'); n.textContent = L.name;
+        row.append(eye, c, n);
+        row.title = 'Draw on this layer (double-click to rename)';
+        row.onclick = () => { commitSel(false); s._layer = i; drawSprite(); };
+        row.ondblclick = () => { const v = prompt('Layer name', L.name); if (v && v.trim()) { L.name = v.trim().slice(0, 24); save(); drawSprite(); } };
+        box.appendChild(row);
+      }
+    }
+    $('#lyDel').disabled = !s.layers;
+    $('#lyUp').disabled = !s.layers || s._layer >= s.layers.length - 1;
+    $('#lyDown').disabled = !s.layers || s._layer <= 0;
+  }
+  function layerOp(fn) {
+    const s = P.sprites[curSprite]; if (!s) return;
+    commitSel(false); pushUndo(s); fn(s);
+    s._layer = Math.max(0, Math.min(s._layer, s.layers ? s.layers.length - 1 : 0));
+    save(); drawSprite(); renderLists();
+  }
+  $('#lyAdd').onclick = () => layerOp(s => {
+    if (!s.layers) s.layers = [{ name: 'Layer 1', frames: s.frames.map(f => f.slice()) }];
+    if (s.layers.length >= 8) return toast('At most 8 layers');
+    s.layers.splice(s._layer + 1, 0, { name: 'Layer ' + (s.layers.length + 1), frames: s.frames.map(() => new Array(s.w * s.h).fill(P.transparent)) });
+    s._layer++;
+  });
+  $('#lyDel').onclick = () => layerOp(s => {
+    if (!s.layers) return;
+    s.layers.splice(s._layer, 1);
+    if (s.layers.length === 1 && !s.layers[0].hidden) { s.frames = s.layers[0].frames; delete s.layers; }  // back to a plain sprite
+    else if (!s.layers.length) delete s.layers;
+  });
+  $('#lyUp').onclick = () => layerOp(s => { const i = s._layer; if (!s.layers || i >= s.layers.length - 1) return; [s.layers[i], s.layers[i + 1]] = [s.layers[i + 1], s.layers[i]]; s._layer++; });
+  $('#lyDown').onclick = () => layerOp(s => { const i = s._layer; if (!s.layers || i <= 0) return; [s.layers[i], s.layers[i - 1]] = [s.layers[i - 1], s.layers[i]]; s._layer--; });
+  $('#lyMerge').onclick = () => layerOp(s => {
+    if (!s.layers) return;
+    if (!confirm('Put all the layers together into one picture? (Hidden layers are left out.)')) return;
+    composeLayers(s); delete s.layers;
+  });
+
   // ------------------------------------------------------------------ animation frames
   let onion = false, playing = false, playTimer = null, playFrame = 0;
   function renderFrames(s) {
@@ -671,7 +747,16 @@
   }
   function frameOp(fn) {
     const s = P.sprites[curSprite]; if (!s) return;
-    commitSel(false); pushUndo(s); fn(s);
+    commitSel(false); pushUndo(s);
+    if (s.layers) {
+      let cur = s._cur;
+      for (const L of s.layers) {
+        const o = { w: s.w, h: s.h, frames: L.frames, _cur: s._cur };
+        Object.defineProperty(o, 'pixels', { get() { return this.frames[this._cur]; } });
+        fn(o); L.frames = o.frames; cur = o._cur;
+      }
+      s._cur = cur; composeLayers(s);
+    } else fn(s);
     save(); drawSprite(); renderLists(); renderTabs();
   }
   // a Teensy 4.1 has the RAM for long animations (a byte holds the count, so at most 255)
@@ -722,11 +807,19 @@
     if (e.key === ',' || e.key === '.') { e.preventDefault(); gotoFrame(s._cur + (e.key === ',' ? -1 : 1)); }
   });
 
-  function pushUndo(s) { if (!undo.has(s)) undo.set(s, []); const u = undo.get(s); u.push({ w: s.w, h: s.h, frames: s.frames.map(f => f.slice()), _cur: s._cur }); if (u.length > 60) u.shift(); }
+  function pushUndo(s) {
+    if (!undo.has(s)) undo.set(s, []); const u = undo.get(s);
+    u.push({ w: s.w, h: s.h, frames: s.frames.map(f => f.slice()), _cur: s._cur, _layer: s._layer,
+      layers: s.layers ? s.layers.map(L => ({ name: L.name, hidden: !!L.hidden, frames: L.frames.map(f => f.slice()) })) : undefined });
+    if (u.length > 60) u.shift();
+  }
   function doUndo() {
     const s = P.sprites[curSprite]; const u = undo.get(s); if (!u || !u.length) return;
     sel = null; selDrag = null;
-    Object.assign(s, u.pop()); save(); renderSpriteEditor(); renderLists();
+    const st = u.pop();
+    if (!st.layers) delete s.layers;
+    Object.assign(s, st); if (!st.layers) delete s.layers;
+    save(); renderSpriteEditor(); renderLists();
   }
   function cellAt(ev) {
     const s = P.sprites[curSprite]; const r = sc.getBoundingClientRect();
@@ -1006,7 +1099,7 @@
     if (sel) commitSel(false);
     pushUndo(s);
     // every frame gets resized the same way, so they stay the same size
-    s.frames = s.frames.map(src => {
+    const rs = (frames) => frames.map(src => {
       const px = new Array(nw * nh).fill(P.transparent);
       for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
         if (stretch) px[y * nw + x] = src[Math.floor(y * s.h / nh) * s.w + Math.floor(x * s.w / nw)];
@@ -1014,6 +1107,8 @@
       }
       return px;
     });
+    s.frames = rs(s.frames);
+    if (s.layers) for (const L of s.layers) L.frames = rs(L.frames);
     s.w = nw; s.h = nh;
     save(); renderSpriteEditor(); renderLists(); renderTabs();
   }
@@ -1563,7 +1658,9 @@
         ${num('Row offset', 'hw', 'offy')}
         ${chk('Invert colours (most IPS panels)', 'invert')}
         ${chk('BGR colour order', 'bgr')}
+        ${chk('Mirror (text comes out backwards)', 'mirror')}
       </div>
+      <div class="note">On the board: text <b>backwards</b> → tick Mirror. <b>Upside down</b> → Rotation 180°. <b>Colours inverted</b> (black looks white) → flip "Invert colours". <b>Red and blue swapped</b> → flip "BGR colour order".</div>
       <h3>SPI wiring (${teensy ? 'Teensy pin numbers' : 'GPIO numbers'})</h3>
       <div class="grid">
         ${sel('SPI bus', 'spi', esp ? [[1, 'SPI1 (HSPI)'], [2, 'SPI2 (VSPI)']] : teensy ? [[0, 'SPI0 (SCK 13, MOSI 11)'], [1, 'SPI1 (SCK 27, MOSI 26)']] : [[0, 'SPI0'], [1, 'SPI1']])}
@@ -1612,16 +1709,18 @@
         ${num('T_DO pin', 'hw', 'touch_do', { ph: String(PicoExport.touchPins(hw.board)[2]) })}
         ${num('T_CS pin', 'hw', 'touch_cs', { ph: String(PicoExport.touchPins(hw.board)[3]) })}
         ${num('T_IRQ pin (optional)', 'hw', 'touch_irq', { ph: 'none' })}
-        ${num('Raw X at the left edge', 'hw', 'touch_x0', { ph: '200' })}
-        ${num('Raw X at the right edge', 'hw', 'touch_x1', { ph: '3900' })}
-        ${num('Raw Y at the top edge', 'hw', 'touch_y0', { ph: '200' })}
-        ${num('Raw Y at the bottom edge', 'hw', 'touch_y1', { ph: '3900' })}
-        ${chk('Swap X and Y (the pen moves the wrong way round)', 'touch_swap')}` : ''}
+        <label class="field"><span>&nbsp;</span><button id="touchCal" type="button" title="The board forgets its touch calibration and shows the 4 crosses to tap again">Calibrate the touch again</button></label>
+        ${num('Raw X at the left edge (or leave empty)', 'hw', 'touch_x0', { ph: 'auto' })}
+        ${num('Raw X at the right edge', 'hw', 'touch_x1', { ph: 'auto' })}
+        ${num('Raw Y at the top edge', 'hw', 'touch_y0', { ph: 'auto' })}
+        ${num('Raw Y at the bottom edge', 'hw', 'touch_y1', { ph: 'auto' })}
+        ${chk('Swap X and Y (only with numbers typed in)', 'touch_swap')}` : ''}
       </div>
       ${hw.touch === 'xpt2046' ? `<div class="note">Wire the screen's touch pins to free pins of their own (not the screen's SCK / MOSI): <b>T_CLK</b>, <b>T_DIN</b>, <b>T_DO</b>, <b>T_CS</b> (and <b>T_IRQ</b> if you like). The pen then works as the mouse:
         it moves the pointer and pressing is the left click, so <code>mouse_x()</code>, <code>mouse_y()</code> and <code>mouse_pressed()</code> work. <code>touch()</code> gives x, y, down.
-        If the pen point and the game don't line up: run <code>print(touch_raw())</code> in <code>_update</code>, touch each edge, and put the numbers in the boxes above
-        (left bigger than right is fine: that flips it). In the preview, the mouse, a finger or a pen on the game is the touch.</div>` : ''}
+        <b>Lining up the pen:</b> the first time the game starts, the board shows 4 crosses: tap each one with the pen. The board keeps the result (also for other games), even when the touch layer is flipped or turned.
+        To do it again: <b>Calibrate the touch again</b> (board plugged in), or call <code>touch_calibrate()</code> from your game. You can also type the numbers yourself (from <code>print(touch_raw())</code> at each edge).
+        <code>touch_button("a", x, y, w, h, "JUMP")</code> in <code>_draw</code> puts a button on the screen that presses A. In the preview, the mouse, a finger or a pen on the game is the touch.</div>` : ''}
       ${esp ? '' : `<h3>USB mouse (optional)</h3>
       <div class="grid">
         ${sel('Mouse', 'mouse', [['', 'No mouse'], ['usb', teensy ? 'USB host port: mouse + keyboard (PiLua Teensy firmware)' : 'Wired to this board (PiLua mouse firmware)'], ['bridge', 'Through a bridge board (UART)']])}
@@ -1684,17 +1783,31 @@
       save(); renderHardware(); screenChanged();
     };
     $('#fitGame').onclick = () => { fitGame(false); save(); renderHardware(); screenChanged(); };
+    if ($('#touchCal')) $('#touchCal').onclick = async () => {
+      if (uploading) return;
+      if (!serial.supported) { log('This browser cannot talk to USB devices. Use Microsoft Edge or Chrome.', 'err'); return; }
+      if (!(await ensureConnected())) return;
+      try {
+        await serial.withRaw(() => serial.exec("import os\nfor _n in ('/touch_cal.json', '/flash/touch_cal.json'):\n try:\n  os.remove(_n)\n except OSError:\n  pass"));
+        log('touch calibration cleared: the board restarts and shows 4 crosses. Tap each one with the pen.', 'ok');
+      } catch (e) { log('could not reach the board: ' + e.message, 'err'); }
+    };
     $('#screenTest').onclick = async () => {
       if (uploading) return;
       if (!serial.supported) { log('This browser cannot talk to USB devices. Use Microsoft Edge or Chrome.', 'err'); return; }
       if (!(await ensureConnected())) return;
       uploading = true;
-      log('screen test: colour bars, a white border, a cross and some text should appear for a few seconds...', 'info');
+      log('screen test: a test picture shows for 12 seconds...', 'info');
       try {
         const files = PicoExport.buildFiles(P).filter(f => /^pge(_\d+)?\.py$/.test(f.name));
-        const cfg = Object.assign(PicoExport.hwConfig(P), { sprites: null });
+        const cfg = Object.assign(PicoExport.hwConfig(P), { sprites: null, touch: null });
         await serial.screenTest(cfg, files, (m) => log(m, 'info'));
-        log('did you see it? if the screen stayed dark or the picture is shifted, try another preset, the offsets or the pins.', 'ok');
+        log('check the picture on the board:', 'ok');
+        log('- "TOP" should be in the top-left corner, readable, with the arrow pointing right.', 'info');
+        log('  text backwards -> tick Mirror.  upside down -> Rotation 180.  on its side -> Rotation 90 or 270.', 'info');
+        log('- the bars should be RED, GREEN, BLUE in that order. red and blue swapped -> flip "BGR colour order".', 'info');
+        log('- the background should be black. white/bright background -> flip "Invert colours".', 'info');
+        log('- nothing at all, or the picture shifted -> another preset, the offsets or the pins.', 'info');
       } catch (e) { log('screen test failed: ' + e.message, 'err'); }
       finally { uploading = false; }
     };
@@ -2108,8 +2221,13 @@
   };
   $('#btnNew').onclick = () => {
     if (!confirm('Start a new project? Unsaved changes to the current one will be lost (use Save first to keep them).')) return;
-    loadProject(PFSample.blankProject());
+    loadProject(keepMyHardware(PFSample.blankProject()));
   };
+  // games from the gallery, share links and new projects keep YOUR board, screen, pins and touch settings
+  function keepMyHardware(q) {
+    if (P && P.hardware) q.hardware = JSON.parse(JSON.stringify(P.hardware));
+    return q;
+  }
   $('#projName').oninput = (e) => { P.name = e.target.value; save(); };
 
   function exportFiles() {
@@ -2568,6 +2686,9 @@
       ['vibrate([ms], [strength])', 'Buzz a vibration motor (pin in Hardware settings) for ms milliseconds; on a phone (exported web page) the phone vibrates.'],
       ['touch()', 'x, y, down: where the pen or finger is on a touchscreen (Hardware settings). The pen also works as the mouse: mouse_x(), mouse_y(), mouse_pressed().'],
       ['touch_raw()', 'raw x, raw y, pressure from the touch chip: print them at the screen edges to calibrate it in Hardware settings.'],
+      ['touch_button("a", x, y, w, h, [label])', 'Call it in _draw: draws a button on the screen, and touching it (the pen, a finger, the mouse in the preview) presses that button, so button games work with only a touchscreen. Names: "left" "right" "up" "down" "a" "b" "x" "y". Gives true while it is held.'],
+      ['touch_calibrate()', 'Show 4 crosses to tap with the pen, so the pen lines up with the screen (the board does it by itself the first time). Kept on the board.'],
+      ['save_slot(n) / slot_used(n) / clear_slot(n)', 'Save slots: after <code>save_slot(2)</code>, save_data / load_data use slot 2, so each player or save file keeps its own things. <code>save_slot()</code> goes back to no slot. save_data also keeps tables now (an inventory, a position).'],
       ['draw_scores(x, y, [colour])', 'Draw the top-10 table. <code>high_scores()</code> gives it as a list of {name=, score=}; <code>clear_scores()</code> empties it.'],
       ['lerp(a, b, t)', 'The value t of the way from a to b (0 = a, 1 = b, 0.5 = halfway). Every frame, <code>z = lerp(z, target, 0.1)</code> glides z smoothly to target: great for smooth zooms, cameras and health bars.'],
       ['a +/- 5 b  /  near(a, b, 5)', 'true when a is within 5 of b (between b - 5 and b + 5). <code>if player.x +/- 5 coin.x then</code>. You can also type <code>±</code>.'],
@@ -2840,8 +2961,9 @@ GP13  →  BL (backlight)
     if (!p || !Array.isArray(p.scripts)) { log('that share link has no project in it.', 'err'); return; }
     if (!confirm('Open the shared project "' + (p.name || 'Untitled') + '"?\n\nYour current project is kept as a backup (open the file you saved, or Undo by reloading the backup).')) return;
     try { localStorage.setItem('pilua.project.before-share', JSON.stringify(P)); } catch (e) { }
-    loadProject(normalize(p));
+    loadProject(keepMyHardware(normalize(p)));
     toast('Opened ' + P.name + ' - press F5 to play');
+    log('your Hardware settings (board, screen, pins, touch) were kept.', 'info');
     log('opened the shared project "' + P.name + '". press F5 (Run) to play it.', 'ok');
   }
 

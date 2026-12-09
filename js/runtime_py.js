@@ -100,6 +100,9 @@ class _TFT:
         m = c.get('madctl')
         if m is None:
             m = _MADCTL[drv][c.get('rotation', 0) & 3] | (0x08 if c.get('bgr') else 0)
+            if c.get('mirror'):
+                # some screens (many ILI9341 2.8" modules) show everything backwards: flip left-right
+                m ^= 0x80 if m & 0x20 else 0x40
         s.cmd(0x36, bytes([m]))
         s.cmd(0x21 if c.get('invert') else 0x20)
         s.cmd(0x13)
@@ -1336,6 +1339,122 @@ def _touch_setup(cfg, dw, dh):
         _tch = (spi, cs, irq)
     except Exception as e:
         print('touch:', e)
+        return
+    try:
+        import json
+        with open(_tcal_file()) as f:
+            c = json.load(f)                 # made by touch_calibrate() on this board: it wins
+        _tcal = (c[0], c[1], c[2], c[3], c[4])
+    except Exception:
+        if not cfg.get('touch_cal'):
+            touch_calibrate()                # first start with this screen: tap the 4 crosses
+
+def _tcal_file():
+    import os
+    try:
+        os.stat('/flash')
+        return '/flash/touch_cal.json'       # Teensy
+    except OSError:
+        return '/touch_cal.json'
+
+def _touch_wait():
+    # wait for the pen, take the middle of a few readings, then wait until it is lifted
+    while True:
+        if _wdt is not None:
+            _wdt.feed()
+        rx, ry, _ = touch_raw()
+        if rx is not None:
+            break
+        _time.sleep_ms(10)
+    xs, ys = [rx], [ry]
+    for i in range(10):
+        _time.sleep_ms(8)
+        rx, ry, _ = touch_raw()
+        if rx is not None:
+            xs.append(rx)
+            ys.append(ry)
+    while touch_raw()[0] is not None:
+        _time.sleep_ms(10)
+    _time.sleep_ms(200)
+    xs.sort()
+    ys.sort()
+    return xs[len(xs) // 2], ys[len(ys) // 2]
+
+def touch_calibrate():
+    # Shows 4 crosses: tap each one with the pen. Works out where the pen is on the screen (even
+    # when the touch layer is flipped or turned) and keeps it in touch_cal.json on the board.
+    global _tcal
+    if _tch is None:
+        return False
+    cx0, cy0 = _cx, _cy
+    camera()
+    gx = (_W // 8, _W - 1 - _W // 8)
+    gy = (_H // 8, _H - 1 - _H // 8)
+    raw = []
+    for j, (x, y) in enumerate(((gx[0], gy[0]), (gx[1], gy[0]), (gx[0], gy[1]), (gx[1], gy[1]))):
+        cls(0)
+        t = 'TAP THE CROSS %d/4' % (j + 1)
+        print_(t, (_W - textw(t)) // 2, _H // 2 - 2, 7)
+        line(x - 6, y, x + 6, y, 8)
+        line(x, y - 6, x, y + 6, 8)
+        _show()
+        raw.append(_touch_wait())
+    a, b, c, d = raw                         # top-left, top-right, bottom-left, bottom-right
+    sw = abs(b[0] + d[0] - a[0] - c[0]) < abs(b[1] + d[1] - a[1] - c[1])
+    if sw:                                   # the touch layer's x runs up / down the screen
+        a, b, c, d = [(p[1], p[0]) for p in raw]
+    px0 = _ox + (gx[0] + 0.5) * _scale
+    px1 = _ox + (gx[1] + 0.5) * _scale
+    py0 = _oy + (gy[0] + 0.5) * _scale
+    py1 = _oy + (gy[1] + 0.5) * _scale
+    kx = ((b[0] + d[0]) - (a[0] + c[0])) / 2 / (px1 - px0)    # raw steps per screen pixel
+    ky = ((c[1] + d[1]) - (a[1] + b[1])) / 2 / (py1 - py0)
+    cls(0)
+    if abs(kx) < 0.5 or abs(ky) < 0.5:
+        print_('DID NOT WORK - TRY AGAIN', 2, _H // 2 - 2, 8)
+        _show()
+        _time.sleep_ms(1200)
+        camera(cx0, cy0)
+        return touch_calibrate()
+    x0 = (a[0] + c[0]) / 2 - kx * px0
+    y0 = (a[1] + b[1]) / 2 - ky * py0
+    dw, dh = _tsize
+    _tcal = (int(x0), int(x0 + kx * dw), int(y0), int(y0 + ky * dh), 1 if sw else 0)
+    try:
+        import json
+        with open(_tcal_file(), 'w') as f:
+            json.dump(list(_tcal), f)
+    except Exception as e:
+        print('touch_calibrate: could not save it:', e)
+    t = 'TOUCH IS READY'
+    print_(t, (_W - textw(t)) // 2, _H // 2 - 2, 11)
+    _show()
+    _time.sleep_ms(700)
+    camera(cx0, cy0)
+    return True
+
+# ---------------------------------------------------------------- on-screen touch buttons
+# touch_button("a", x, y, w, h, [label]) in _draw: draws a button, and touching it presses that
+# button ("left" "right" "up" "down" "a" "b" "x" "y"), so button games work with only a touchscreen.
+_tbtns = {}
+
+def touch_button(name, x, y, w, h, label=None, c=5):
+    x = int(x)
+    y = int(y)
+    w = int(w)
+    h = int(h)
+    _tbtns[name] = (x, y, w, h)
+    on = btn(name)
+    cx0, cy0 = _cx, _cy
+    if cx0 or cy0:
+        camera()
+    rectfill(x, y, w, h, 6 if on else c)
+    rect(x, y, w, h, 7)
+    t = tostring(name if label is None else label).upper()
+    print_(t, x + (w - textw(t)) // 2, y + (h - 5) // 2, 0 if on else 7)
+    if cx0 or cy0:
+        camera(cx0, cy0)
+    return on
 
 def _txfer(cmd):
     spi, cs, _ = _tch
@@ -1382,6 +1501,13 @@ def _tpoll():
     _tx = _mx = min(max((px - _ox) / _scale, 0), _W - 1)
     _ty = _my = min(max((py - _oy) / _scale, 0), _H - 1)
     _tdown = True
+    if _tbtns:
+        global _bnow
+        for k in _tbtns:
+            x, y, w, h = _tbtns[k]
+            if x <= _tx < x + w and y <= _ty < y + h:
+                _bnow |= 1 << _BTN.get(k, 30)
+                return                        # a touch button, not a mouse click
     _mnow |= 1                                # pressing = the left mouse button
 
 def touch():
@@ -2429,12 +2555,51 @@ def _sload():
             _sdata = {}
     return _sdata
 
-def save_data(k, v):
-    d = _sload()
+_slot = 0
+
+def _key(k):
     k = tostring(k)
-    if d.get(k) == v:
+    return 's%d:%s' % (_slot, k) if _slot else k
+
+def _enc(v):
+    # Lua tables (lists, inventories, positions...) are kept as [[key, value], ...]
+    if v.__class__ is dict:
+        return {'_t': [[k, _enc(v[k])] for k in v if k.__class__ is not tuple]}
+    return v
+
+def _dec(v):
+    if v.__class__ is dict and '_t' in v:
+        return {e[0]: _dec(e[1]) for e in v['_t']}
+    return v
+
+def save_slot(n=0):
+    # save_slot(2): save_data / load_data use save slot 2 from now on (save_slot() or 0: no slot)
+    global _slot
+    _slot = int(n or 0)
+
+def slot_used(n):
+    p = 's%d:' % int(n)
+    for k in _sload():
+        if k.startswith(p):
+            return True
+    return False
+
+def clear_slot(n):
+    p = 's%d:' % int(n)
+    d = _sload()
+    for k in [k for k in d if k.startswith(p)]:
+        del d[k]
+    _sput(None, None)
+
+def save_data(k, v):
+    _sput(_key(k), _enc(v))
+
+def _sput(k, v):
+    d = _sload()
+    if k is not None and d.get(k) == v:
         return                       # unchanged: don't wear the flash
-    d[k] = v
+    if k is not None:
+        d[k] = v
     try:
         import json
         with open('save.json', 'w') as f:
@@ -2443,8 +2608,8 @@ def save_data(k, v):
         print('save_data failed:', e)
 
 def load_data(k, default=None):
-    v = _sload().get(tostring(k))
-    return default if v is None else v
+    v = _sload().get(_key(k))
+    return default if v is None else _dec(v)
 
 # high scores: a top 10 kept with the save data (save.json), so it stays after switching off
 def _hs():
@@ -2460,7 +2625,7 @@ def add_score(name, score):
     if i >= 10:
         return None
     l.insert(i, [tostring(name)[:8], score])
-    save_data('_scores', l[:10])
+    _sput('_scores', l[:10])
     return i + 1
 
 def is_high_score(score):
@@ -2471,7 +2636,7 @@ def high_scores():
     return {i + 1: {'name': e[0], 'score': e[1]} for i, e in enumerate(_hs())}
 
 def clear_scores():
-    save_data('_scores', [])
+    _sput('_scores', [])
 
 def draw_scores(x=0, y=0, c=7, n=10):
     l = _hs()

@@ -239,6 +239,13 @@
       this.cx = 0; this.cy = 0;
       this.zoom = 1; this.zx = 0; this.zy = 0;
       this.bnow = 0; this.bprev = 0; this.keys = 0;
+      this.tbtns = new Map(); this.slot = 0;
+      this.slotKey = (k) => (this.slot ? 's' + this.slot + ':' : '') + tostring(k);
+      this.saveAll = () => { try { return JSON.parse(localStorage.getItem('pilua-save:' + this.saveName) || '{}'); } catch (e) { return {}; } };
+      // Lua tables are kept as { _t: [[key, value], ...] } (same as on the board)
+      this.enc = (v) => v instanceof Map ? { _t: [...v].filter(([k]) => typeof k !== 'object').map(([k, x]) => [k, this.enc(x)]) }
+        : (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') ? v : tostring(v);
+      this.dec = (v) => v && typeof v === 'object' && Array.isArray(v._t) ? new Map(v._t.map(([k, x]) => [k, this.dec(x)])) : v;
       // mouse: position in game pixels; mkeys = buttons held now (bit 0 left, 1 right, 2 middle),
       // mclick = buttons that went down since the last frame (so a quick click is never missed)
       this.mx = Math.floor(this.W / 2); this.my = Math.floor(this.H / 2);
@@ -336,14 +343,22 @@
           const key = 'pilua-save:' + M.saveName;
           let d = {};
           try { d = JSON.parse(localStorage.getItem(key) || '{}'); } catch (e) { }
-          d[tostring(k)] = (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') ? v : tostring(v);
+          d[M.slotKey(k)] = M.enc(v);
           try { localStorage.setItem(key, JSON.stringify(d)); } catch (e) { }
         },
         load_data: (k, def) => {
           let d = {};
           try { d = JSON.parse(localStorage.getItem('pilua-save:' + M.saveName) || '{}'); } catch (e) { }
-          const v = d[tostring(k)];
-          return v === undefined || v === null ? def : v;
+          const v = d[M.slotKey(k)];
+          return v === undefined || v === null ? def : M.dec(v);
+        },
+        // save slots: save_slot(2) makes save_data / load_data use slot 2 (save_slot() = no slot)
+        save_slot: (n = 0) => { M.slot = F(n || 0); },
+        slot_used: (n) => Object.keys(M.saveAll()).some(k => k.startsWith('s' + F(n) + ':')),
+        clear_slot: (n) => {
+          const d = M.saveAll();
+          for (const k of Object.keys(d)) if (k.startsWith('s' + F(n) + ':')) delete d[k];
+          try { localStorage.setItem('pilua-save:' + M.saveName, JSON.stringify(d)); } catch (e) { }
         },
         // high scores: a top 10 kept with the save data
         add_score: (name, score) => {
@@ -679,6 +694,19 @@
         mouse_wheel: () => { M.mused = true; return M.mwheel; },
         // touchscreen: in the preview the mouse / a finger / a pen on the game is the touch
         touch: () => { M.mused = true; return [Math.floor(M.mx), Math.floor(M.my), (M.mnow & 1) === 1]; },
+        // touch_button("a", x, y, w, h, [label]): a button on the screen; touching it (the mouse here) presses that button
+        touch_button: (name, x, y, w, h, label, c = 5) => {
+          x = F(x); y = F(y); w = F(w); h = F(h);
+          M.tbtns.set(name, [x, y, w, h]);
+          const on = ((M.bnow >> bi(name)) & 1) === 1;
+          const cx = M.cx, cy = M.cy; M.cx = 0; M.cy = 0;
+          api.rectfill(x, y, w, h, on ? 6 : c); api.rect(x, y, w, h, 7);
+          const t = tostring(label === undefined || label === null ? name : label).toUpperCase();
+          api.print_(t, x + Math.floor((w - api.textw(t)) / 2), y + Math.floor((h - 5) / 2), on ? 0 : 7);
+          M.cx = cx; M.cy = cy;
+          return on;
+        },
+        touch_calibrate: () => true,   // the board shows 4 crosses to tap; the preview needs none
         touch_raw: () => (M.mnow & 1) ? [Math.round(M.mx * 4095 / M.W), Math.round(M.my * 4095 / M.H), 500] : [null, null, 0],
         rnd: (n = 1) => {
           if (n instanceof Map) { const k = L_len(n); return k ? n.get(Math.floor(rand() * k) + 1) : undefined; }
@@ -788,6 +816,15 @@
       if (this.tmr.length || this.tw.length || this.fadeGo || this.trn) this.fxTick();
       this.bprev = this.bnow; this.bnow = this.keys;
       this.mprev = this.mnow; this.mnow = this.mkeys | this.mclick; this.mclick = 0;
+      if (this.tbtns.size && (this.mnow & 1)) {        // a touch button under the pen / mouse presses that button
+        for (const [k, [x, y, w, h]] of this.tbtns)
+          if (this.mx >= x && this.mx < x + w && this.my >= y && this.my < y + h) {
+            const b = ({ left: 0, right: 1, up: 2, down: 3, a: 4, b: 5, x: 6, y: 7, bootsel: 8 })[k];
+            if (b !== undefined) this.bnow |= 1 << b;
+            this.mnow &= ~1;
+            break;
+          }
+      }
       this.mwheel = this.macc; this.macc = 0;
     }
     // any solid tile under the box (x0, y0) .. (x1, y1)?  (outside the map counts as open)
