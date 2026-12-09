@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
-<link rel="stylesheet" href="css/style.css?v=87">
+<link rel="stylesheet" href="css/style.css?v=89">
 </head>
 <body>
 <div class="menubar" id="menubar">
@@ -77,6 +77,7 @@
           <button data-tool="erase" title="Eraser - paints the transparent colour (E)"><i class="ico" data-i="erase"></i> Eraser</button>
           <button data-tool="fill" title="Flood fill (F)"><i class="ico" data-i="fill"></i> Fill</button>
           <button data-tool="pick" title="Colour picker (I)"><i class="ico" data-i="pick"></i> Picker</button>
+          <button data-tool="hitbox" title="Hitbox (H): drag a box over the part of the sprite that counts for touching()">&#9633; Hitbox</button>
         </div>
         <span class="sep"></span>
         <button id="sprFlipH" title="Flip horizontally">Flip H</button>
@@ -132,6 +133,16 @@
             <div class="ptitle">Preview <button class="mini" id="frPlay" title="Play the animation in the preview">&#9654; Play</button></div>
             <div class="sprprev"><canvas id="sprPrev1"></canvas><canvas id="sprPrev4"></canvas></div>
             <div class="small muted">Use in Lua: <code id="sprUsage"></code></div>
+          </div>
+          <div class="panel">
+            <div class="ptitle">Hitbox <span class="hint">what counts for touching()</span></div>
+            <div class="row small hitrow">
+              <label>X <input id="hitX" type="number" min="0" class="w50"></label>
+              <label>Y <input id="hitY" type="number" min="0" class="w50"></label>
+              <label>W <input id="hitW" type="number" min="1" class="w50"></label>
+              <label>H <input id="hitH" type="number" min="1" class="w50"></label>
+            </div>
+            <div class="row small"><span id="hitInfo" class="muted"></span><button id="hitClear" class="mini">Whole sprite</button></div>
           </div>
         </div>
       </div>
@@ -384,23 +395,23 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
-<script src="js/icons.js?v=87"></script>
-<script src="js/lua_parser.js?v=87"></script>
-<script src="js/transpiler.js?v=87"></script>
-<script src="js/font.js?v=87"></script>
-<script src="js/runtime_js.js?v=87"></script>
-<script src="js/runtime_py.js?v=87"></script>
-<script src="js/export.js?v=87"></script>
-<script src="js/flasher.js?v=87"></script>
-<script src="js/sample.js?v=87"></script>
-<script src="js/examples.js?v=87"></script>
-<script src="js/lessons.js?v=87"></script>
-<script src="js/hints.js?v=87"></script>
-<script src="js/friendly.js?v=87"></script>
-<script src="js/explain.js?v=87"></script>
-<script src="js/graph.js?v=87"></script>
-<script src="js/multiplayer.js?v=87"></script>
-<script src="js/codecolors.js?v=87"></script>
-<script src="js/app.js?v=87"></script>
+<script src="js/icons.js?v=89"></script>
+<script src="js/lua_parser.js?v=89"></script>
+<script src="js/transpiler.js?v=89"></script>
+<script src="js/font.js?v=89"></script>
+<script src="js/runtime_js.js?v=89"></script>
+<script src="js/runtime_py.js?v=89"></script>
+<script src="js/export.js?v=89"></script>
+<script src="js/flasher.js?v=89"></script>
+<script src="js/sample.js?v=89"></script>
+<script src="js/examples.js?v=89"></script>
+<script src="js/lessons.js?v=89"></script>
+<script src="js/hints.js?v=89"></script>
+<script src="js/friendly.js?v=89"></script>
+<script src="js/explain.js?v=89"></script>
+<script src="js/graph.js?v=89"></script>
+<script src="js/multiplayer.js?v=89"></script>
+<script src="js/codecolors.js?v=89"></script>
+<script src="js/app.js?v=89"></script>
 </body>
 </html>

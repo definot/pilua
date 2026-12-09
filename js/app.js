@@ -643,10 +643,25 @@
   }
   $('#transparentIdx').onchange = (e) => { P.transparent = +e.target.value; save(); renderPalette(); drawSprite(); renderLists(); };
 
+  // ---- hitbox: the part of the sprite that counts for touching() (s.hit = [x, y, w, h], none = all of it)
+  let hitDrag = null;
+  function renderHit(s) {
+    const b = PicoExport.hitOf(s), v = b || [0, 0, s.w, s.h];
+    ['hitX', 'hitY', 'hitW', 'hitH'].forEach((id, k) => { const el = $('#' + id); if (document.activeElement !== el) el.value = v[k]; });
+    $('#hitInfo').textContent = b ? 'its own hitbox' : 'the whole sprite (no hitbox drawn)';
+    $('#hitClear').disabled = !b;
+  }
+  ['hitX', 'hitY', 'hitW', 'hitH'].forEach((id, k) => $('#' + id).oninput = (e) => {
+    const s = P.sprites[curSprite]; if (!s) return;
+    const v = (PicoExport.hitOf(s) || [0, 0, s.w, s.h]).slice(); v[k] = Math.round(+e.target.value) || 0;
+    s.hit = v; s.hit = PicoExport.hitOf(s); save(); drawSprite();
+  });
+  $('#hitClear').onclick = () => { const s = P.sprites[curSprite]; if (!s) return; delete s.hit; save(); drawSprite(); };
   function setTool(t) {
     if (tool === 'select' && t !== 'select' && sel) commitSel(false); // drop the selection when switching tools
     tool = t; $$('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
     sc.style.cursor = 'crosshair';
+    if (P.sprites[curSprite]) drawSprite();
   }
   $$('#tools button').forEach(b => b.onclick = () => setTool(b.dataset.tool));
 
@@ -684,6 +699,16 @@
     for (let i = 8; i < s.w; i += 8) { sctx.beginPath(); sctx.moveTo(i * cell + .5, 0); sctx.lineTo(i * cell + .5, SH); sctx.stroke(); }
     for (let i = 8; i < s.h; i += 8) { sctx.beginPath(); sctx.moveTo(0, i * cell + .5); sctx.lineTo(SW, i * cell + .5); sctx.stroke(); }
     if (SW < 512 || SH < 512) { sctx.strokeStyle = 'rgba(255,255,255,0.35)'; sctx.strokeRect(.5, .5, SW - 1, SH - 1); }
+    // the hitbox: a green box (dashed while it is the whole sprite and the Hitbox tool is on)
+    const hb = PicoExport.hitOf(s);
+    if (hb || tool === 'hitbox') {
+      const b = hb || [0, 0, s.w, s.h];
+      sctx.lineWidth = 2; if (!hb) sctx.setLineDash([6, 4]);
+      sctx.fillStyle = 'rgba(80, 220, 120, .13)'; if (hb) sctx.fillRect(b[0] * cell, b[1] * cell, b[2] * cell, b[3] * cell);
+      sctx.strokeStyle = '#50dc78'; sctx.strokeRect(b[0] * cell + 1, b[1] * cell + 1, b[2] * cell - 2, b[3] * cell - 2);
+      sctx.setLineDash([]);
+    }
+    renderHit(s);
     if (!playing) drawPreview(s, shown);
     renderFrames(s);
     renderLayers(s);
@@ -1065,6 +1090,7 @@
     const s = P.sprites[curSprite]; if (!s) return;
     sc.setPointerCapture(ev.pointerId);
     if (tool === 'select') { selectDown(ev); return; }
+    if (tool === 'hitbox') { const c = cellAt(ev); if (c) { hitDrag = c; s.hit = [c[0], c[1], 1, 1]; drawSprite(); } return; }
     pushUndo(s);
     painting = true;
     paintColor = (tool === 'erase' || ev.button === 2) ? P.transparent : color;
@@ -1072,9 +1098,16 @@
   });
   sc.addEventListener('pointermove', (ev) => {
     if (tool === 'select') { selectMove(ev); return; }
+    if (tool === 'hitbox') {
+      if (!hitDrag) return;
+      const s = P.sprites[curSprite], r = sc.getBoundingClientRect(), cell = r.width / Math.max(s.w, s.h);
+      const x = Math.max(0, Math.min(s.w - 1, Math.floor((ev.clientX - r.left) / cell))), y = Math.max(0, Math.min(s.h - 1, Math.floor((ev.clientY - r.top) / cell)));
+      s.hit = [Math.min(x, hitDrag[0]), Math.min(y, hitDrag[1]), Math.abs(x - hitDrag[0]) + 1, Math.abs(y - hitDrag[1]) + 1];
+      drawSprite(); return;
+    }
     if (painting && (tool === 'pen' || tool === 'erase')) applyTool(ev, false);
   });
-  const endPaint = () => { if (tool === 'select') { selectUp(); return; } if (painting) { painting = false; save(); renderLists(); } };
+  const endPaint = () => { if (tool === 'hitbox') { if (hitDrag) { hitDrag = null; save(); } return; } if (tool === 'select') { selectUp(); return; } if (painting) { painting = false; save(); renderLists(); } };
   sc.addEventListener('pointerup', endPaint); sc.addEventListener('pointercancel', endPaint);
   sc.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -1948,7 +1981,7 @@
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); saveFile(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key === 'z' && view === 'sprite' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); doUndo(); return; }
     if (view === 'sprite' && document.activeElement.tagName !== 'INPUT' && !running) {
-      const t = { b: 'pen', e: 'erase', f: 'fill', i: 'pick', s: 'select', m: 'select' }[e.key]; if (t && !e.ctrlKey && !e.metaKey) setTool(t);
+      const t = { b: 'pen', e: 'erase', f: 'fill', i: 'pick', s: 'select', m: 'select', h: 'hitbox' }[e.key]; if (t && !e.ctrlKey && !e.metaKey) setTool(t);
     }
     if (running && e.code in KEYMAP && !isTyping()) { machine.keys |= 1 << KEYMAP[e.code]; e.preventDefault(); }
   });
@@ -2062,7 +2095,7 @@
   }
 
   function spriteData() {
-    return P.sprites.map(s => ({ name: s.name, w: s.w, h: s.h, fps: s.fps, frames: s.frames.map(f => Uint8Array.from(f)) }));
+    return P.sprites.map(s => ({ name: s.name, w: s.w, h: s.h, fps: s.fps, hit: PicoExport.hitOf(s), frames: s.frames.map(f => Uint8Array.from(f)) }));
   }
 
   function runGame() {
@@ -2312,7 +2345,7 @@
     const data = {
       name: P.name || 'game', palette: P.palette, transparent: P.transparent,
       game: { w: P.game.w, h: P.game.h, fps: P.game.fps || 30 },
-      sprites: P.sprites.map(s => ({ name: s.name, w: s.w, h: s.h, fps: s.fps, frames: s.frames })),
+      sprites: P.sprites.map(s => ({ name: s.name, w: s.w, h: s.h, fps: s.fps, hit: PicoExport.hitOf(s), frames: s.frames })),
       code: js,
     };
     const html = PicoExport.webPage(data, font, rt);
@@ -2708,7 +2741,10 @@
       ['flr ceil abs min max sqrt sgn', 'The usual. sin/cos/atan2 use radians.'],
       ['mid(a, b, c) / clamp(v, lo, hi)', 'Middle value / limit v to a range.'],
       ['dist(x1, y1, x2, y2)', 'Distance between two points.'],
-      ['touching("player", px, py, "coin", cx, cy)', 'true when the two sprites overlap (it uses each sprite\'s own size). <code>collide(...)</code> does the same for boxes you give the size of.'],
+      ['touching("player", "coin")', 'true when the two sprites\' <b>hitboxes</b> overlap, where <code>spr()</code> last drew them. Draw a hitbox with the <b>Hitbox</b> tool in the sprite editor (no hitbox = the whole sprite).'],
+      ['touching("player", x, y)', 'true when the point x, y (e.g. <code>mouse_x(), mouse_y()</code>) is inside the player\'s hitbox.'],
+      ['touching("player", px, py, "coin", cx, cy)', 'the same with the places given yourself. <code>collide(...)</code> does it for boxes you give the size of.'],
+      ['hitbox("player")', 'x, y, w, h of the hitbox inside the sprite: <code>local hx, hy, hw, hh = hitbox("player")</code>'],
       ['map("level1", x, y)', 'Draw a map from the map editor (Maps in the sidebar). Only the part on screen is drawn; <code>camera()</code> scrolls it. Tiles with an animated sprite animate by themselves.'],
       ['map("level1", x, y, "front")', 'Draw the map\'s <b>front layer</b> (paint it with Layer: Front in the map editor): call it after drawing the player so they walk behind trees, pillars and bridges. Collisions and <code>tile_at</code> use the back layer.'],
       ['tile_at("level1", x, y)', 'The sprite name at that pixel of the map, or nil when it\'s empty: <code>if tile_at("level1", px, py) == "wall" then</code>. (For a map drawn at 0, 0.)'],

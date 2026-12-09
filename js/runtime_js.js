@@ -420,6 +420,7 @@
         textw: (s, scale = 1) => tostring(s).length * 4 * Math.max(1, Math.trunc(Number(scale) || 1)),
         spr: (n, x, y, fx, fy) => {
           const [si, fk] = sprRef(n), s = M.sprites[si], nf = s.frames.length;
+          (M.last || (M.last = []))[si] = [x, y, (fx !== undefined && fx !== false ? 1 : 0) | (fy !== undefined && fy !== false ? 2 : 0)];
           // no frame given: animate at the sprite's fps, timed from game start
           const px = s.frames[fk >= 0 ? fk : nf === 1 ? 0 : F((performance.now() - M.t0) * s.fps / 1000) % nf];
           x = F(x) - M.cx; y = F(y) - M.cy;
@@ -457,10 +458,26 @@
         },
         spr_scale: (n, x, y, scale = 1) => api.spr_rot(n, x, y, 0, scale),
         // touching("player", px, py, "coin", cx, cy): true when the two sprites' boxes overlap
-        touching: (a, ax, ay, b, bx, by) => {
-          const sa = M.sprites[sprIndex(a)], sb = M.sprites[sprIndex(b)];
-          return ax < bx + sb.w && bx < ax + sa.w && ay < by + sb.h && by < ay + sa.h;
+        // (also: touching("player", "coin"), touching("player", x, y), touching("player", px, py, "coin"),
+        //  touching("player", px, py, x, y); see pge.py) - each sprite's hitbox, or the whole sprite
+        touching: (a, b, c, d, e, f) => {
+          const box = (n, x, y, fl = 0) => {
+            const s = M.sprites[sprIndex(n)], h = s.hit;
+            if (!h) return [x, y, s.w, s.h];
+            return [x + (fl & 1 ? s.w - h[0] - h[2] : h[0]), y + (fl & 2 ? s.h - h[1] - h[3] : h[1]), h[2], h[3]];
+          };
+          const lbox = (n) => { const p = (M.last || [])[sprIndex(n)]; return p ? box(n, p[0], p[1], p[2]) : null; };
+          const over = (A, B) => !!(A && B) && A[0] < B[0] + B[2] && B[0] < A[0] + A[2] && A[1] < B[1] + B[3] && B[1] < A[1] + A[3];
+          const inb = (A, x, y) => !!A && A[0] <= x && x < A[0] + A[2] && A[1] <= y && y < A[1] + A[3];
+          const no = (v) => v === undefined || v === null;
+          if (no(c)) return over(lbox(a), lbox(b));
+          if (no(d)) return inb(lbox(a), b, c);
+          const A = box(a, b, c);
+          if (no(e)) return over(A, lbox(d));
+          if (no(f) && typeof d !== 'string') return inb(A, d, e);
+          return over(A, box(d, e, f));
         },
+        hitbox: (n) => { const s = M.sprites[sprIndex(n)]; return s.hit ? s.hit.slice() : [0, 0, s.w, s.h]; },
         // sound (in the preview: through the computer's speakers)
         beep: (note, ms = 150, vol = 50) => M.sndBeep(note, ms, vol),
         tune: (notes, ms = 150, vol = 50) => M.sndTune(tostring(notes), ms, vol),

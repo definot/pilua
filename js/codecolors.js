@@ -8,6 +8,7 @@
   const KINDS = [
     ['keyword', 'Keywords', 'if  then  end  function  local  for'],
     ['variable', 'Variables', 'player_x  score  speed'],
+    ['vardef', 'Variable declarations (local, for, function inputs)', 'local mx  for i = 1  function f(a, b)'],
     ['def', 'Your functions (where they are made)', 'function updatePlayer()'],
     ['builtin', 'PiLua functions', 'spr  print  button  move_towards'],
     ['property', 'Table fields', 'player.x   enemy.hp'],
@@ -21,10 +22,10 @@
     ['text', 'Everything else', ''],
   ];
   const PRESETS = {
-    'PiLua dark': { keyword: '#c792ea', variable: '#9cdcfe', def: '#4ec9b0', builtin: '#dcdcaa', property: '#d7ba7d', string: '#a5d6a7', number: '#f5a97f', atom: '#569cd6', self: '#f07178', operator: '#89ddff', bracket: '#a0a6b0', comment: '#5c6370', text: '#d4d7dd' },
-    'Soft': { keyword: '#a08cc4', variable: '#93b4c8', def: '#7fb3a6', builtin: '#c2bd8f', property: '#b8a585', string: '#94b597', number: '#c9a089', atom: '#7f9cbf', self: '#c48a8f', operator: '#8fa9b5', bracket: '#7d828b', comment: '#565b63', text: '#b9bdc4' },
-    'Bright': { keyword: '#ff79c6', variable: '#8be9fd', def: '#50fa7b', builtin: '#f1fa8c', property: '#ffb86c', string: '#50fa7b', number: '#bd93f9', atom: '#bd93f9', self: '#ff5555', operator: '#ff79c6', bracket: '#f8f8f2', comment: '#6272a4', text: '#f8f8f2' },
-    'One colour': { keyword: '#d4d7dd', variable: '#d4d7dd', def: '#d4d7dd', builtin: '#d4d7dd', property: '#d4d7dd', string: '#d4d7dd', number: '#d4d7dd', atom: '#d4d7dd', self: '#d4d7dd', operator: '#d4d7dd', bracket: '#d4d7dd', comment: '#6b707a', text: '#d4d7dd' },
+    'PiLua dark': { keyword: '#c792ea', variable: '#9cdcfe', vardef: '#4fc1ff', def: '#4ec9b0', builtin: '#dcdcaa', property: '#d7ba7d', string: '#a5d6a7', number: '#f5a97f', atom: '#569cd6', self: '#f07178', operator: '#89ddff', bracket: '#a0a6b0', comment: '#5c6370', text: '#d4d7dd' },
+    'Soft': { keyword: '#a08cc4', variable: '#93b4c8', vardef: '#7aa6d6', def: '#7fb3a6', builtin: '#c2bd8f', property: '#b8a585', string: '#94b597', number: '#c9a089', atom: '#7f9cbf', self: '#c48a8f', operator: '#8fa9b5', bracket: '#7d828b', comment: '#565b63', text: '#b9bdc4' },
+    'Bright': { keyword: '#ff79c6', variable: '#8be9fd', vardef: '#ffb86c', def: '#50fa7b', builtin: '#f1fa8c', property: '#ffb86c', string: '#50fa7b', number: '#bd93f9', atom: '#bd93f9', self: '#ff5555', operator: '#ff79c6', bracket: '#f8f8f2', comment: '#6272a4', text: '#f8f8f2' },
+    'One colour': { keyword: '#d4d7dd', variable: '#d4d7dd', vardef: '#d4d7dd', def: '#d4d7dd', builtin: '#d4d7dd', property: '#d4d7dd', string: '#d4d7dd', number: '#d4d7dd', atom: '#d4d7dd', self: '#d4d7dd', operator: '#d4d7dd', bracket: '#d4d7dd', comment: '#6b707a', text: '#d4d7dd' },
   };
   const DEFAULT = 'PiLua dark';
 
@@ -73,9 +74,11 @@
       };
     }
     return {
-      startState: () => ({ tok: null, longKind: null, afterFn: false, afterDot: false }),
+      // decl: after local / for, names are being declared; params: inside function( ... )
+      startState: () => ({ tok: null, longKind: null, afterFn: false, afterDot: false, decl: false, params: false }),
       token(stream, state) {
         if (state.tok) return state.tok(stream, state);
+        if (stream.sol()) state.decl = false;   // "local x" with nothing after it ends at the line end
         if (stream.eatSpace()) return null;
         let m;
         // comments
@@ -93,9 +96,14 @@
         if ((m = stream.match(/^[A-Za-z_][A-Za-z0-9_]*/))) {
           const w = m[0], dot = state.afterDot;
           state.afterDot = false;
-          if (KEYWORDS.has(w)) { state.afterFn = w === 'function'; return 'keyword'; }
+          if (KEYWORDS.has(w)) {
+            state.afterFn = w === 'function';
+            state.decl = w === 'local' || w === 'for';
+            return 'keyword';
+          }
           if (ATOMS.has(w)) return 'atom';
-          if (state.afterFn) { if (!stream.match(/^\s*[.:]/, false)) state.afterFn = false; return 'def'; }
+          if (state.afterFn) { if (!stream.match(/^\s*[.:]/, false)) state.afterFn = false; state.fnName = true; return 'def'; }
+          if ((state.decl || state.params) && !dot) return 'vardef';
           if (dot) return 'property';
           if (w === 'self') return 'self';
           if (builtins().has(w) && !stream.match(/^\s*=[^=]/, false)) return 'builtin';
@@ -104,9 +112,11 @@
         // the rest
         if (stream.match('...') || stream.match('..')) return 'operator';
         if (ch === '.' || ch === ':') { stream.next(); state.afterDot = true; if (state.afterFn) return 'def'; return 'operator'; }
-        if (/[+\-*\/%^#=<>~±]/.test(ch)) { stream.next(); stream.eatWhile(/[=<>~\/]/); return 'operator'; }
+        if (/[+\-*\/%^#=<>~±]/.test(ch)) { stream.next(); stream.eatWhile(/[=<>~\/]/); state.decl = false; return 'operator'; }
         stream.next();
-        if (ch === '(') state.afterFn = false;
+        if (ch === '(') { state.params = state.afterFn || state.fnName; state.afterFn = false; state.fnName = false; }
+        else if (ch === ')') state.params = false;
+        else if (ch !== ',') state.decl = false;
         return /[()\[\]{},;]/.test(ch) ? 'bracket' : null;
       },
       lineComment: '--',

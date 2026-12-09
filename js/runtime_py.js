@@ -33,6 +33,8 @@ _tpal = None
 _glyphs = []
 _sprites = []
 _spr_names = {}
+_hits = {}                      # sprite number -> (x, y, w, h) hitbox (set in the sprite editor)
+_last = {}                      # sprite number -> (x, y, flip) where spr() last drew it
 _spr_fast = {}    # name -> (w, h, frames, fps, frame or -1): one lookup per spr() call
 _cx = 0
 _cy = 0
@@ -435,6 +437,9 @@ def setup(cfg, bufs=None):
     try:
         if cfg.get('sprites', 'sprites.bin'):
             _load_sprites(cfg.get('sprites', 'sprites.bin'))
+        for _hn, _hb in (cfg.get('hitboxes') or {}).items():
+            if _hn in _spr_names:
+                _hits[_spr_names[_hn][0]] = tuple(_hb)
     except Exception as e:
         print('sprites.bin could not be loaded:')
         _sys.print_exception(e)
@@ -493,10 +498,10 @@ def _load_sprites(path):
                 p += size
             frames.append(v)
             _spr_names[name + '.' + str(k + 1)] = (i, k)
-            _spr_fast[name + '.' + str(k + 1)] = (w, h, frames, fps, k)
+            _spr_fast[name + '.' + str(k + 1)] = (w, h, frames, fps, k, i)
         _sprites.append((w, h, frames, fps))
         _spr_names[name] = (i, -1)
-        _spr_fast[name] = (w, h, frames, fps, -1)
+        _spr_fast[name] = (w, h, frames, fps, -1, i)
 
 # ---------------------------------------------------------------- input
 def _poll():
@@ -1040,9 +1045,10 @@ def _sref(n):
 
 def spr(n, x, y, fx=None, fy=None):
     if n.__class__ is str:
-        w, h, fr, fps, k = _spr_fast[n]
+        w, h, fr, fps, k, i = _spr_fast[n]
     else:
-        w, h, fr, fps = _sprites[int(n)]
+        i = int(n)
+        w, h, fr, fps = _sprites[i]
         k = -1
     if k < 0:
         k = 0 if len(fr) == 1 else (_time.ticks_diff(_time.ticks_ms(), _t0) * fps // 1000) % len(fr)
@@ -1050,6 +1056,7 @@ def spr(n, x, y, fx=None, fy=None):
         v = 0
     else:
         v = (1 if fx is not None and fx is not False else 0) | (2 if fy is not None and fy is not False else 0)
+    _last[i] = (x, y, v)
     if _blit4 is not None:
         _blit4(fr[k][v], w, h, x, y, _spalb, _key)   # (the camera is applied in C)
         return
@@ -1149,11 +1156,52 @@ def sprframes(n):
     return len(_sprites[_sref(n)[0]][2])
 
 # ---------------------------------------------------------------- collisions, sound, maps
-# touching("player", px, py, "coin", cx, cy): true when the two sprites' boxes overlap
-def touching(a, ax, ay, b, bx, by):
-    aw, ah = sprsize(a)
-    bw, bh = sprsize(b)
-    return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+# Hitboxes: a box drawn on a sprite in the editor (or the whole sprite when it has none).
+# The box of sprite n drawn at x, y (flip: 1 = left/right, 2 = up/down, as spr() draws it)
+def _box(n, x, y, fl=0):
+    i = _sref(n)[0]
+    w, h = _sprites[i][0], _sprites[i][1]
+    b = _hits.get(i)
+    if b is None:
+        return (x, y, w, h)
+    hx, hy, hw, hh = b
+    if fl & 1:
+        hx = w - hx - hw
+    if fl & 2:
+        hy = h - hy - hh
+    return (x + hx, y + hy, hw, hh)
+
+# the box where spr() last drew the sprite (None if it was never drawn)
+def _lbox(n):
+    p = _last.get(_sref(n)[0])
+    return None if p is None else _box(n, p[0], p[1], p[2])
+
+def _over(A, B):
+    return A is not None and B is not None and A[0] < B[0] + B[2] and B[0] < A[0] + A[2] and A[1] < B[1] + B[3] and B[1] < A[1] + A[3]
+
+def _inbox(A, x, y):
+    return A is not None and A[0] <= x < A[0] + A[2] and A[1] <= y < A[1] + A[3]
+
+# touching("player", "coin")                  the two sprites where spr() last drew them
+# touching("player", x, y)                    the point x, y is inside the player's hitbox (where it was last drawn)
+# touching("player", px, py, "coin")          the player at px, py and the coin where it was last drawn
+# touching("player", px, py, x, y)            the point x, y is inside the player drawn at px, py
+# touching("player", px, py, "coin", cx, cy)  the two sprites at those places
+def touching(a, b, c=None, d=None, e=None, f=None):
+    if c is None:
+        return _over(_lbox(a), _lbox(b))
+    if d is None:
+        return _inbox(_lbox(a), b, c)
+    A = _box(a, b, c)
+    if e is None:
+        return _over(A, _lbox(d))
+    if f is None and d.__class__ is not str:
+        return _inbox(A, d, e)
+    return _over(A, _box(d, e, f))
+
+# hitbox("player") -> x, y, w, h of its hitbox inside the sprite
+def hitbox(n):
+    return _box(n, 0, 0)
 
 # sound: beep(note, ms, volume) and tune("C4 E4 G4:2", ms) on a buzzer wired to the pin set in
 # Hardware settings. Notes are names like "C4" "F#5" "Bb3" (or a number in Hz); "R" = a rest.

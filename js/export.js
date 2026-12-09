@@ -67,6 +67,18 @@
     return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
   }
 
+  // a sprite's hitbox [x, y, w, h] kept inside the sprite, or null = the whole sprite
+  function hitOf(s) {
+    if (!s || !Array.isArray(s.hit)) return null;
+    const x = Math.max(0, Math.min(s.w - 1, Math.round(s.hit[0]) || 0)), y = Math.max(0, Math.min(s.h - 1, Math.round(s.hit[1]) || 0));
+    const w = Math.max(1, Math.min(s.w - x, Math.round(s.hit[2]) || 1)), h = Math.max(1, Math.min(s.h - y, Math.round(s.hit[3]) || 1));
+    return [x, y, w, h];
+  }
+  function hitboxes(project) {
+    const o = {};
+    for (const s of project.sprites || []) { const b = hitOf(s); if (b) o[s.name] = b; }
+    return Object.keys(o).length ? o : null;
+  }
   function pyLit(v) {
     if (v === null || v === undefined) return 'None';
     if (v === true) return 'True';
@@ -108,6 +120,7 @@
       link_group: hw.link_group || null,
       game_w: project.game.w, game_h: project.game.h, scale: project.game.scale || 1, fps: project.game.fps, border: project.game.border,
       palette: project.palette.map(hex565), transparent: project.transparent, sprites: 'sprites.bin',
+      hitboxes: hitboxes(project),
     };
     return cfg;
   }
@@ -974,5 +987,5 @@ ${player}
 `;
   }
 
-  global.PicoExport = { webPage, songSteps, scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode, touchPins };
+  global.PicoExport = { hitOf, webPage, songSteps, scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode, touchPins };
 })(typeof window !== 'undefined' ? window : globalThis);

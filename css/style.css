@@ -72,6 +72,8 @@ button:hover .ico, .folder:hover .ico { filter: brightness(.85) saturate(.9); }
 .reslist { list-style: none; margin: 0; padding: 0 0 4px; }
 .reslist li { display: flex; align-items: center; gap: 8px; padding: 3px 12px 3px 34px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #b9bec8; user-select: none; }
 .reslist li:hover { background: var(--hover); color: var(--text); }
+.hitrow { gap: 6px; flex-wrap: wrap; }
+.hitrow label { display: flex; gap: 3px; align-items: center; }
 .reslist li.sel { background: #26324a; box-shadow: inset 2px 0 0 #3b82f6; }
 .reslist li.active { background: var(--sel); color: #fff; box-shadow: inset 2px 0 var(--accent); }
 .reslist li.emptyli { color: var(--dim); font-style: italic; cursor: default; }
@@ -139,7 +141,7 @@ button:hover .ico, .folder:hover .ico { filter: brightness(.85) saturate(.9); }
 .CodeMirror-cursor { border-left: 2px solid #e6e6e6; }
 .CodeMirror-selected, .CodeMirror-focused .CodeMirror-selected { background: #2f4366 !important; }
 .CodeMirror-matchingbracket { color: #fff !important; background: #3a4a35; outline: 1px solid #5a7a50; }
-.cm-s-pilua .cm-keyword { color: var(--cc-keyword, #c792ea); } .cm-s-pilua .cm-variable { color: var(--cc-variable); } .cm-s-pilua .cm-def { color: var(--cc-def); }
+.cm-s-pilua .cm-keyword { color: var(--cc-keyword, #c792ea); } .cm-s-pilua .cm-variable { color: var(--cc-variable); } .cm-s-pilua .cm-vardef { color: var(--cc-vardef); } .cm-s-pilua .cm-def { color: var(--cc-def); }
 .cm-s-pilua .cm-builtin { color: var(--cc-builtin); } .cm-s-pilua .cm-property { color: var(--cc-property); } .cm-s-pilua .cm-string, .cm-s-pilua .cm-string-2 { color: var(--cc-string); }
 .cm-s-pilua .cm-number { color: var(--cc-number); } .cm-s-pilua .cm-atom { color: var(--cc-atom); } .cm-s-pilua .cm-self { color: var(--cc-self); } .cm-s-pilua .cm-operator { color: var(--cc-operator); }
 .cm-s-pilua .cm-bracket { color: var(--cc-bracket); } .cm-s-pilua .cm-comment { color: var(--cc-comment); font-style: italic; } .cm-s-pilua.CodeMirror { color: var(--cc-text, #d4d7dd); }

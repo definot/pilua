@@ -75,9 +75,12 @@ window.PFDictionary = [
   { n: 'spr_scale', s: 'spr_scale(name, x, y, scale)', c: 'Sprites', d: 'Draws a sprite bigger or smaller around the same middle.',
     u: ['A big boss from a small sprite', 'Items that pop when picked up', 'Things far away looking smaller'],
     e: 'spr_scale("coin", x, y, 1 + sin(time() * 6) * 0.2)' },
-  { n: 'touching', s: 'touching(a, ax, ay, b, bx, by)', c: 'Sprites', d: 'true when two sprites overlap (it uses each sprite\'s size).',
-    u: ['Picking up coins', 'Getting hit by an enemy', 'Bullets hitting things'],
-    e: 'if touching("player", px, py, "coin", cx, cy) then score = score + 1 end' },
+  { n: 'touching', s: 'touching(a, b)  touching(a, x, y)  touching(a, ax, ay, b, bx, by)', c: 'Sprites', d: 'true when two sprites\' hitboxes overlap. Draw a hitbox on a sprite with the Hitbox tool in the sprite editor; without one the whole sprite counts. touching(a, b) uses where spr() last drew each sprite, touching(a, x, y) asks if the point x, y is inside sprite a, and you can also give the places yourself.',
+    u: ['Picking up coins', 'Getting hit by an enemy', 'Bullets hitting things', 'Clicking on a sprite with the mouse'],
+    e: 'spr("player", px, py)\nspr("coin", cx, cy)\nif touching("player", "coin") then score = score + 1 end\nif touching("coin", mouse_x(), mouse_y()) then print("a coin!", 2, 2, 7) end' },
+  { n: 'hitbox', s: 'hitbox(name)', c: 'Sprites', d: 'Gives x, y, w, h of the sprite\'s hitbox, counted from its top-left corner (the whole sprite when it has none).',
+    u: ['Drawing the hitbox to check it', 'Your own collision code'],
+    e: 'local hx, hy, hw, hh = hitbox("player")\nrect(px + hx, py + hy, hw, hh, 8)' },
 
   // ---------------------------------------------------------------- input
   { n: 'button', s: 'button(name)', c: 'Buttons', d: 'true while a button is held: "left" "right" "up" "down" "a" "b" "x" "y", or "bootsel".',
