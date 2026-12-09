@@ -216,26 +216,64 @@
       save(); openScript(i + 1);
     }
   }
-  function deleteRes(kind, obj) {
-    const list = kind === 'sprite' ? P.sprites : P.scripts;
-    const i = list.indexOf(obj); if (i < 0) return;
-    const extra = kind === 'sprite' ? '\nSprites after it move down one number.' : '';
-    if (!confirm('Delete ' + kind + ' "' + obj.name + '"? This can\'t be undone.' + extra)) return;
+  // ---- selecting many: Ctrl+click adds / removes one, Shift+click picks everything in between
+  const multi = new Map();          // obj -> kind
+  let anchor = null;                // the last one clicked (for Shift+click)
+  const LISTS = { sprite: () => P.sprites, script: () => P.scripts, map: () => P.maps, sound: () => P.sounds };
+  function pickRes(e, kind, obj, open) {
+    if (e.ctrlKey || e.metaKey) {
+      if (!multi.size && selected && selected.obj !== obj && LISTS[selected.kind]) multi.set(selected.obj, selected.kind);
+      if (multi.has(obj)) multi.delete(obj); else multi.set(obj, kind);
+      anchor = { kind, obj }; selected = { kind, obj };
+      renderLists(); return;
+    }
+    if (e.shiftKey && anchor && anchor.kind === kind) {
+      const l = LISTS[kind](), i = l.indexOf(anchor.obj), j = l.indexOf(obj);
+      if (i >= 0 && j >= 0) {
+        if (!(e.ctrlKey || e.metaKey)) multi.clear();
+        for (let k = Math.min(i, j); k <= Math.max(i, j); k++) multi.set(l[k], kind);
+        selected = { kind, obj }; renderLists(); return;
+      }
+    }
+    multi.clear(); anchor = { kind, obj };
+    open();
+  }
+  const selectedMany = () => [...multi].map(([obj, kind]) => ({ kind, obj }));
+  function deleteRes(kind, obj) { deleteMany([{ kind, obj }]); }
+  function deleteMany(items) {
+    items = items.filter(it => LISTS[it.kind] && LISTS[it.kind]().includes(it.obj));
+    if (!items.length) return;
+    const one = items.length === 1;
+    const label = (it) => it.kind === 'script' ? scriptFile(it.obj) : it.obj.name;
+    const sprites = items.some(it => it.kind === 'sprite');
+    const msg = one
+      ? 'Delete ' + items[0].kind + ' "' + items[0].obj.name + '"? This can\'t be undone.' + (sprites ? '\nSprites after it move down one number.' : '')
+      : 'Delete these ' + items.length + ' things? This can\'t be undone.\n\n' + items.slice(0, 12).map(it => '  ' + it.kind + ': ' + label(it)).join('\n')
+        + (items.length > 12 ? '\n  ...and ' + (items.length - 12) + ' more' : '') + (sprites ? '\n\nSprites after them move down in number.' : '');
+    if (!confirm(msg)) return;
+    const gone = new Set(items.map(it => it.obj));
     const cur = currentTab();
-    const wasActive = cur && cur.obj === obj;
-    const tab = tabs.find(t => t.obj === obj);
-    let tabIdx = tab ? tabs.indexOf(tab) : -1;
-    if (tab) tabs.splice(tabIdx, 1);
-    list.splice(i, 1);
-    if (selected && selected.obj === obj) selected = null;
-    if (kind === 'sprite') { undo.delete(obj); if (curSprite >= P.sprites.length) curSprite = Math.max(0, P.sprites.length - 1); }
-    else { docs.delete(obj); if (curScript >= P.scripts.length) curScript = Math.max(0, P.scripts.length - 1); }
+    const wasActive = cur && gone.has(cur.obj);
+    const tabIdx = cur ? tabs.findIndex(t => t.obj === cur.obj) : -1;
+    if (items.some(it => it.kind === 'sound')) stopSound();
+    tabs = tabs.filter(t => !gone.has(t.obj));
+    for (const it of items) {
+      const l = LISTS[it.kind](); l.splice(l.indexOf(it.obj), 1);
+      if (it.kind === 'sprite') undo.delete(it.obj);
+      if (it.kind === 'script') docs.delete(it.obj);
+    }
+    curSprite = Math.max(0, Math.min(curSprite, P.sprites.length - 1));
+    curScript = Math.max(0, Math.min(curScript, P.scripts.length - 1));
+    curMap = Math.max(0, Math.min(curMap, P.maps.length - 1));
+    curSound = Math.max(0, Math.min(curSound, P.sounds.length - 1));
+    if (selected && gone.has(selected.obj)) selected = null;
+    multi.clear(); anchor = null;
     save();
     if (wasActive) {
       const n = tabs[Math.min(Math.max(tabIdx, 0), tabs.length - 1)];
       if (n) activateTab(n); else show('empty');
     } else { renderLists(); renderTabs(); }
-    toast('Deleted ' + obj.name);
+    toast(one ? 'Deleted ' + label(items[0]) : 'Deleted ' + items.length + ' things');
   }
 
   // ------------------------------------------------------------------ context menu + menu bar
@@ -260,6 +298,16 @@
   document.addEventListener('mousedown', (e) => { if (!ctx.contains(e.target) && !e.target.classList.contains('mtitle')) hideMenu(); });
   window.addEventListener('blur', hideMenu);
   function resMenu(kind, obj) {
+    if (multi.size > 1 && multi.has(obj)) return [
+      { label: 'Delete ' + multi.size + ' selected', key: 'Del', danger: true, fn: () => deleteMany(selectedMany()) },
+      '-',
+      { label: 'Clear selection', key: 'Esc', fn: () => { multi.clear(); renderLists(); } },
+    ];
+    if (kind === 'map' || kind === 'sound') return [
+      { label: 'Open', fn: () => { if (kind === 'map') curMap = P.maps.indexOf(obj); else curSound = P.sounds.indexOf(obj); show(kind); } },
+      '-',
+      { label: 'Delete', key: 'Del', danger: true, fn: () => deleteRes(kind, obj) },
+    ];
     return [
       { label: 'Open', fn: () => kind === 'sprite' ? (curSprite = P.sprites.indexOf(obj), show('sprite')) : openScript(P.scripts.indexOf(obj)) },
       { label: 'Rename...', key: 'F2', fn: () => renameRes(kind, obj) },
@@ -286,9 +334,13 @@
       return [
         { label: 'Undo (sprite)', key: 'Ctrl+Z', disabled: view !== 'sprite', fn: doUndo },
         '-',
+        { label: 'Code colours...', disabled: !window.PFCodeColors, fn: () => PFCodeColors.open() },
+        '-',
         { label: 'Rename...', key: 'F2', disabled: !res, fn: () => renameRes(res.kind, res.obj) },
         { label: 'Duplicate', disabled: !res, fn: () => duplicateRes(res.kind, res.obj) },
-        { label: 'Delete' + (res ? ' "' + res.obj.name + '"' : ''), key: 'Del', danger: true, disabled: !res, fn: () => deleteRes(res.kind, res.obj) },
+        multi.size > 1 ? { label: 'Delete ' + multi.size + ' selected', key: 'Del', danger: true, fn: () => deleteMany(selectedMany()) }
+          : { label: 'Delete' + (res ? ' "' + res.obj.name + '"' : ''), key: 'Del', danger: true, disabled: !res, fn: () => deleteRes(res.kind, res.obj) },
+        { label: 'Select all in this folder', key: 'Ctrl+A', disabled: !(selected && LISTS[selected.kind]), fn: () => selectAllOf(selected.kind) },
       ];
     },
     resources: () => [
@@ -339,10 +391,13 @@
   window.addEventListener('keydown', (e) => {
     if (isTypingAnywhere() || running) return;
     if (e.target && e.target.closest && e.target.closest('#blocksHost, .ngpal')) return;
+    if (e.key === 'Escape' && multi.size) { multi.clear(); renderLists(); return; }
     const s = selected || currentTab();
-    if (!s || (s.kind !== 'sprite' && s.kind !== 'script')) return;
+    if ((e.key === 'a' || e.key === 'A') && (e.ctrlKey || e.metaKey) && s && LISTS[s.kind] && document.activeElement === document.body) { e.preventDefault(); selectAllOf(s.kind); return; }
+    if (e.key === 'Delete' && multi.size) { e.preventDefault(); deleteMany(selectedMany()); return; }
+    if (!s || !LISTS[s.kind]) return;
     if (e.key === 'Delete') { e.preventDefault(); deleteRes(s.kind, s.obj); }
-    if (e.key === 'F2') { e.preventDefault(); renameRes(s.kind, s.obj); }
+    if (e.key === 'F2' && (s.kind === 'sprite' || s.kind === 'script')) { e.preventDefault(); renameRes(s.kind, s.obj); }
   });
   window.addEventListener('keydown', (e) => { if (e.key === 'F1') { e.preventDefault(); show('help'); } });
   const isTypingAnywhere = () => { const a = document.activeElement; return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a.closest && a.closest('.CodeMirror'))); };
@@ -360,6 +415,12 @@
     return c;
   }
 
+  function selectAllOf(kind) {
+    multi.clear();
+    for (const o of LISTS[kind]()) multi.set(o, kind);
+    renderLists();
+  }
+  const isSel = (o) => (selected && selected.obj === o) || multi.has(o);
   function renderLists() {
     const sl = $('#spriteList'); sl.textContent = '';
     P.sprites.forEach((s, i) => {
@@ -368,9 +429,9 @@
       li.appendChild(document.createTextNode(s.name));
       li.title = i + ': ' + s.name + ' (' + s.w + '×' + s.h + (s.frames.length > 1 ? ', ' + s.frames.length + ' frames' : '') + ')';
       if (view === 'sprite' && i === curSprite) li.classList.add('active');
-      if (selected && selected.obj === s) li.classList.add('sel');
-      li.onclick = () => { selected = { kind: 'sprite', obj: s }; curSprite = i; show('sprite'); };
-      li.oncontextmenu = (e) => { e.preventDefault(); selected = { kind: 'sprite', obj: s }; renderLists(); openMenu(e.clientX, e.clientY, resMenu('sprite', s)); };
+      if (isSel(s)) li.classList.add('sel');
+      li.onclick = (e) => pickRes(e, 'sprite', s, () => { selected = { kind: 'sprite', obj: s }; curSprite = i; show('sprite'); });
+      li.oncontextmenu = (e) => { e.preventDefault(); if (!multi.has(s)) { multi.clear(); selected = { kind: 'sprite', obj: s }; } renderLists(); openMenu(e.clientX, e.clientY, resMenu('sprite', s)); };
       sl.appendChild(li);
     });
     if (!P.sprites.length) sl.innerHTML = '<li class="emptyli">no sprites yet</li>';
@@ -379,9 +440,9 @@
       const li = document.createElement('li');
       li.appendChild(PFIcon(scriptIcon(s))); li.appendChild(document.createTextNode(scriptFile(s)));
       if (view === 'script' && i === curScript) li.classList.add('active');
-      if (selected && selected.obj === s) li.classList.add('sel');
-      li.onclick = () => { selected = { kind: 'script', obj: s }; openScript(i); };
-      li.oncontextmenu = (e) => { e.preventDefault(); selected = { kind: 'script', obj: s }; renderLists(); openMenu(e.clientX, e.clientY, resMenu('script', s)); };
+      if (isSel(s)) li.classList.add('sel');
+      li.onclick = (e) => pickRes(e, 'script', s, () => { selected = { kind: 'script', obj: s }; openScript(i); });
+      li.oncontextmenu = (e) => { e.preventDefault(); if (!multi.has(s)) { multi.clear(); selected = { kind: 'script', obj: s }; } renderLists(); openMenu(e.clientX, e.clientY, resMenu('script', s)); };
       cl.appendChild(li);
     });
     if (!P.scripts.length) cl.innerHTML = '<li class="emptyli">no scripts yet</li>';
@@ -391,8 +452,9 @@
       li.appendChild(PFIcon('map')); li.appendChild(document.createTextNode(m.name));
       li.title = m.name + ' (' + m.w + '×' + m.h + ' tiles of ' + (m.tile || 8) + ' px)';
       if (view === 'map' && i === curMap) li.classList.add('active');
-      if (selected && selected.obj === m) li.classList.add('sel');
-      li.onclick = () => { selected = { kind: 'map', obj: m }; curMap = i; show('map'); };
+      if (isSel(m)) li.classList.add('sel');
+      li.onclick = (e) => pickRes(e, 'map', m, () => { selected = { kind: 'map', obj: m }; curMap = i; show('map'); });
+      li.oncontextmenu = (e) => { e.preventDefault(); if (!multi.has(m)) { multi.clear(); selected = { kind: 'map', obj: m }; } renderLists(); openMenu(e.clientX, e.clientY, resMenu('map', m)); };
       ml.appendChild(li);
     });
     if (!P.maps.length) ml.innerHTML = '<li class="emptyli">no maps yet</li>';
@@ -402,8 +464,9 @@
       li.appendChild(PFIcon('note')); li.appendChild(document.createTextNode(a.name));
       li.title = a.name + ' (' + a.steps.filter(Boolean).length + ' notes, ' + a.ms + ' ms a step)';
       if (view === 'sound' && i === curSound) li.classList.add('active');
-      if (selected && selected.obj === a) li.classList.add('sel');
-      li.onclick = () => { selected = { kind: 'sound', obj: a }; curSound = i; show('sound'); };
+      if (isSel(a)) li.classList.add('sel');
+      li.onclick = (e) => pickRes(e, 'sound', a, () => { selected = { kind: 'sound', obj: a }; curSound = i; show('sound'); });
+      li.oncontextmenu = (e) => { e.preventDefault(); if (!multi.has(a)) { multi.clear(); selected = { kind: 'sound', obj: a }; } renderLists(); openMenu(e.clientX, e.clientY, resMenu('sound', a)); };
       al.appendChild(li);
     });
     if (!P.sounds.length) al.innerHTML = '<li class="emptyli">no sounds yet</li>';
@@ -415,7 +478,9 @@
   const hasCM = typeof CodeMirror !== 'undefined';
   function makeEditor(host, mode, readOnly) {
     if (hasCM) {
-      return CodeMirror(host, { mode, theme: 'default', lineNumbers: true, indentUnit: 2, tabSize: 2, readOnly, matchBrackets: true, extraKeys: { Tab: (cm) => cm.replaceSelection('  ') } });
+      // Lua gets PiLua's own colouring (js/codecolors.js): every kind of word its own colour
+      if (mode === 'lua' && CodeMirror.modes.pilua) mode = 'pilua';
+      return CodeMirror(host, { mode, theme: 'pilua', lineNumbers: true, indentUnit: 2, tabSize: 2, readOnly, matchBrackets: true, extraKeys: { Tab: (cm) => cm.replaceSelection('  ') } });
     }
     // fallback: plain textarea with a CodeMirror-like surface
     const ta = document.createElement('textarea'); ta.spellcheck = false; ta.readOnly = !!readOnly; host.appendChild(ta);
@@ -1402,10 +1467,7 @@
   };
   $('#mapDel').onclick = () => {
     const m = P.maps[curMap]; if (!m) return;
-    if (!confirm('Delete map "' + m.name + '"? This can\'t be undone.')) return;
-    P.maps.splice(curMap, 1); curMap = Math.max(0, curMap - 1);
-    tabs = tabs.filter(t => t.obj !== m); save();
-    if (P.maps.length) show('map'); else show('empty');
+    deleteRes('map', m);
   };
 
   // ------------------------------------------------------------------ sound editor
@@ -1588,11 +1650,7 @@
   $('#addSound').onclick = () => createSound();
   $('#sndDel').onclick = () => {
     const a = P.sounds[curSound]; if (!a) return;
-    if (!confirm('Delete sound "' + a.name + '"? This can\'t be undone.')) return;
-    stopSound();
-    P.sounds.splice(curSound, 1); curSound = Math.max(0, curSound - 1);
-    tabs = tabs.filter(t => t.obj !== a); save();
-    if (P.sounds.length) show('sound'); else show('empty');
+    deleteRes('sound', a);
   };
   window.addEventListener('resize', () => { if (view === 'sound') drawSound(); });
 
