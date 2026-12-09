@@ -366,7 +366,12 @@
       return '  {name = "' + String(m.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", w = ' + m.w + ', h = ' + m.h + ', t = ' + (m.tile || 8) + ', cells = "' + enc(m, m.cells) + '"' + front + '}';
     });
     const solid = (project.solid || []).filter(n => idx.has(n)).join(',');
-    return { name: 'maps', code: '-- made by PiLua from the map editor\nload_maps({\n' + items.join(',\n') + '\n}' + (solid ? ', "' + solid + '"' : '') + ')\n' };
+    // each map's name is also a variable holding that name, so touching(..., level1) works without quotes
+    const LUA_WORDS = new Set(['and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function', 'goto', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while', 'self']);
+    const names = maps.map(m => String(m.name).replace(/[^A-Za-z0-9_\-]/g, '_'))
+      .filter(n => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n) && !LUA_WORDS.has(n) && !global.Transpiler.API.includes(n));
+    const vars = names.map(n => n + ' = "' + n + '"\n').join('');
+    return { name: 'maps', code: '-- made by PiLua from the map editor\nload_maps({\n' + items.join(',\n') + '\n}' + (solid ? ', "' + solid + '"' : '') + ')\n' + vars };
   }
   // a sound's steps: its patterns (A, B ...) one after another in its order
   function songSteps(a) {

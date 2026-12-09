@@ -1185,6 +1185,7 @@ def _inbox(A, x, y):
 # touching("player", "coin")                  the two sprites where spr() last drew them
 # touching("player", x, y)                    the point x, y is inside the player's hitbox (where it was last drawn)
 # touching("player", px, py, "coin")          the player at px, py and the coin where it was last drawn
+# touching("player", px, py, "level1")        the player at px, py is on a solid tile of map level1
 # touching("player", px, py, x, y)            the point x, y is inside the player drawn at px, py
 # touching("player", px, py, "coin", cx, cy)  the two sprites at those places
 def touching(a, b, c=None, d=None, e=None, f=None):
@@ -1194,6 +1195,9 @@ def touching(a, b, c=None, d=None, e=None, f=None):
         return _inbox(_lbox(a), b, c)
     A = _box(a, b, c)
     if e is None:
+        m = _maps.get(d)
+        if m is not None:
+            return _hit(m[3], m[0], m[1], m[2], A[0], A[1], A[0] + A[2], A[1] + A[3])
         return _over(A, _lbox(d))
     if f is None and d.__class__ is not str:
         return _inbox(A, d, e)

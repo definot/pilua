@@ -699,13 +699,12 @@
     for (let i = 8; i < s.w; i += 8) { sctx.beginPath(); sctx.moveTo(i * cell + .5, 0); sctx.lineTo(i * cell + .5, SH); sctx.stroke(); }
     for (let i = 8; i < s.h; i += 8) { sctx.beginPath(); sctx.moveTo(0, i * cell + .5); sctx.lineTo(SW, i * cell + .5); sctx.stroke(); }
     if (SW < 512 || SH < 512) { sctx.strokeStyle = 'rgba(255,255,255,0.35)'; sctx.strokeRect(.5, .5, SW - 1, SH - 1); }
-    // the hitbox: a green box (dashed while it is the whole sprite and the Hitbox tool is on)
+    // the hitbox: a thin red line (dashed while it is the whole sprite and the Hitbox tool is on)
     const hb = PicoExport.hitOf(s);
     if (hb || tool === 'hitbox') {
       const b = hb || [0, 0, s.w, s.h];
-      sctx.lineWidth = 2; if (!hb) sctx.setLineDash([6, 4]);
-      sctx.fillStyle = 'rgba(80, 220, 120, .13)'; if (hb) sctx.fillRect(b[0] * cell, b[1] * cell, b[2] * cell, b[3] * cell);
-      sctx.strokeStyle = '#50dc78'; sctx.strokeRect(b[0] * cell + 1, b[1] * cell + 1, b[2] * cell - 2, b[3] * cell - 2);
+      sctx.lineWidth = 1; if (!hb) sctx.setLineDash([5, 4]);
+      sctx.strokeStyle = '#ff3b3b'; sctx.strokeRect(b[0] * cell + .5, b[1] * cell + .5, b[2] * cell - 1, b[3] * cell - 1);
       sctx.setLineDash([]);
     }
     renderHit(s);
@@ -2743,6 +2742,7 @@
       ['dist(x1, y1, x2, y2)', 'Distance between two points.'],
       ['touching("player", "coin")', 'true when the two sprites\' <b>hitboxes</b> overlap, where <code>spr()</code> last drew them. Draw a hitbox with the <b>Hitbox</b> tool in the sprite editor (no hitbox = the whole sprite).'],
       ['touching("player", x, y)', 'true when the point x, y (e.g. <code>mouse_x(), mouse_y()</code>) is inside the player\'s hitbox.'],
+      ['touching("player", px, py, level1)', 'true when the player\'s hitbox at px, py is on a <b>solid</b> tile of map level1 (tick "solid" for a tile in the map editor). Map names work with or without quotes.'],
       ['touching("player", px, py, "coin", cx, cy)', 'the same with the places given yourself. <code>collide(...)</code> does it for boxes you give the size of.'],
       ['hitbox("player")', 'x, y, w, h of the hitbox inside the sprite: <code>local hx, hy, hw, hh = hitbox("player")</code>'],
       ['map("level1", x, y)', 'Draw a map from the map editor (Maps in the sidebar). Only the part on screen is drawn; <code>camera()</code> scrolls it. Tiles with an animated sprite animate by themselves.'],

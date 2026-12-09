@@ -192,7 +192,7 @@
     sqrt: [['number'], 'square root'], sin: [['angle'], 'radians'], cos: [['angle'], 'radians'], atan2: [['y', 'x'], 'angle in radians'],
     sgn: [['number'], '-1, 0 or 1'],
     dist: [['x1', 'y1', 'x2', 'y2'], 'distance between two points'],
-    touching: [['sprite_a', 'ax', 'ay', 'sprite_b', 'bx', 'by'], 'true when the hitboxes overlap. Short: touching("a", "b") or touching("a", x, y)'],
+    touching: [['sprite_a', 'ax', 'ay', 'sprite_b', 'bx', 'by'], 'true when the hitboxes overlap. Also touching("a", "b"), touching("a", x, y), touching("a", x, y, level1) = on a solid tile'],
     hitbox: [['name'], 'returns x, y, w, h of the hitbox inside the sprite'],
     map: [['map_name', '[x]', '[y]', '["front"]'], 'draw a map from the map editor; "front" draws its front layer (call it after the player)'],
     tile_at: [['map_name', 'x', 'y'], 'sprite name at that pixel of the map (nil = empty)'],

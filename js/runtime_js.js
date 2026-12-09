@@ -473,7 +473,12 @@
           if (no(c)) return over(lbox(a), lbox(b));
           if (no(d)) return inb(lbox(a), b, c);
           const A = box(a, b, c);
-          if (no(e)) return over(A, lbox(d));
+          if (no(e)) {
+            // touching("player", px, py, "level1"): on a solid tile of that map
+            const m = M.maps && M.maps.get(d);
+            if (m) return !!M.hitBox(m, A[0], A[1], A[0] + A[2], A[1] + A[3]);
+            return over(A, lbox(d));
+          }
           if (no(f) && typeof d !== 'string') return inb(A, d, e);
           return over(A, box(d, e, f));
         },
