@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiLua dictionary</title>
+<link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
+<link rel="stylesheet" href="css/gallery.css?v=83">
+<style>
+  .dcats { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; }
+  .dcats button { font: 600 12.5px var(--ui); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--raise); color: var(--muted); cursor: pointer; }
+  .dcats button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .dsec h2 { font-size: 15px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 26px 0 10px; }
+  .dgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+  .dent { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .dent code.sig { font: 700 13.5px var(--mono); color: #8cc8ff; word-break: break-word; }
+  .dent p { margin: 6px 0; color: #d4d8df; }
+  .dent ul { margin: 4px 0 8px; padding-left: 18px; color: #c2c7d0; font-size: 13px; }
+  .dent .dlabel { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .dent pre { position: relative; margin: 6px 0 0; background: #0f1014; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: 12.5px/1.45 var(--mono); color: #e6e8ec; white-space: pre-wrap; }
+  .dent pre button { position: absolute; top: 5px; right: 5px; font: 600 11px var(--ui); padding: 2px 7px; border-radius: 5px; border: 1px solid var(--line); background: var(--raise); color: var(--muted); cursor: pointer; }
+  #dFind { flex: 1; max-width: 420px; }
+</style>
+</head>
+<body>
+<header class="gtop">
+  <a class="gbrand" href="./"><img src="assets/logo.svg" alt=""> PiLua</a>
+  <h1>Dictionary</h1>
+  <div class="gspacer"></div>
+  <a class="gbtn" href="gallery.html">Game gallery</a>
+  <a class="gbtn primary" href="./">Open the editor</a>
+</header>
+<main>
+  <p class="gintro">Every PiLua function: <b>what it does</b>, <b>when you would use it</b>, and a small <b>example</b> you can copy into your game.</p>
+  <div class="gbar"><input id="dFind" type="search" placeholder="Find a function or an idea (e.g. jump, explosion, save)..." spellcheck="false" autofocus></div>
+  <div id="dCats" class="dcats"></div>
+  <div id="dList"></div>
+</main>
+<script src="js/dictionary.js?v=83"></script>
+<script>
+(function () {
+  var D = window.PFDictionary, cat = '', q = '';
+  var esc = function (s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var cats = [];
+  D.forEach(function (e) { if (cats.indexOf(e.c) < 0) cats.push(e.c); });
+  function renderCats() {
+    document.getElementById('dCats').innerHTML = ['All'].concat(cats).map(function (c) {
+      var v = c === 'All' ? '' : c;
+      return '<button data-c="' + esc(v) + '" class="' + (v === cat ? 'on' : '') + '">' + esc(c) + '</button>';
+    }).join('');
+  }
+  function render() {
+    var words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    var html = '';
+    cats.forEach(function (c) {
+      if (cat && c !== cat) return;
+      var list = D.filter(function (e) {
+        if (e.c !== c) return false;
+        var text = (e.n + ' ' + e.s + ' ' + e.d + ' ' + e.u.join(' ') + ' ' + e.e).toLowerCase();
+        return words.every(function (w) { return text.indexOf(w) >= 0; });
+      });
+      if (!list.length) return;
+      html += '<section class="dsec"><h2>' + esc(c) + '</h2><div class="dgrid">' + list.map(function (e) {
+        return '<div class="dent" id="' + esc(e.n) + '"><code class="sig">' + esc(e.s) + '</code><p>' + esc(e.d) + '</p>' +
+          '<div class="dlabel">Use it for</div><ul>' + e.u.map(function (u) { return '<li>' + esc(u) + '</li>'; }).join('') + '</ul>' +
+          '<div class="dlabel">Example</div><pre><button>Copy</button>' + esc(e.e) + '</pre></div>';
+      }).join('') + '</div></section>';
+    });
+    document.getElementById('dList').innerHTML = html || '<p class="gmuted">Nothing found. Try another word.</p>';
+  }
+  document.getElementById('dCats').onclick = function (ev) {
+    var b = ev.target.closest('button'); if (!b) return;
+    cat = b.getAttribute('data-c'); renderCats(); render();
+  };
+  document.getElementById('dFind').oninput = function (ev) { q = ev.target.value; render(); };
+  document.getElementById('dList').onclick = function (ev) {
+    if (ev.target.tagName !== 'BUTTON') return;
+    var pre = ev.target.parentNode, code = pre.textContent.replace(/^(Copy|Copied)/, '');
+    navigator.clipboard.writeText(code).then(function () { ev.target.textContent = 'Copied'; setTimeout(function () { ev.target.textContent = 'Copy'; }, 1200); });
+  };
+  renderCats(); render();
+  if (location.hash) { var el = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (el) el.scrollIntoView(); }
+})();
+</script>
+</body>
+</html>

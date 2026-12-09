@@ -57,20 +57,84 @@
     return p;
   }
 
+  // ---- likes and plays. Likes are the 👍 on each game's GitHub issue (so they count for everyone);
+  // "played" is how often YOU played it (kept in this browser only).
+  const store = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || 'null') || d; } catch (e) { return d; } };
+  const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
+  const keyOf = (item) => item.title + '|' + item.by;
+  let issues = {};          // title -> { url, likes }
+  async function loadLikes() {
+    try {
+      const r = await fetch('https://api.github.com/repos/' + REPO + '/issues?labels=gallery&state=all&per_page=100');
+      if (!r.ok) return;
+      for (const i of await r.json()) {
+        const t = String(i.title || '').replace(/^Gallery:\s*/i, '').trim().toLowerCase();
+        if (t && !issues[t]) issues[t] = { url: i.html_url, likes: (i.reactions && (i.reactions['+1'] + i.reactions.heart)) || 0 };
+      }
+    } catch (e) { }
+  }
+  function likeInfo(item) {
+    const g = issues[String(item.title).trim().toLowerCase()], mine = store('pilua.gallery.likes', {})[keyOf(item)];
+    return { n: (g ? g.likes : 0) + (mine && !(g && g.likes) ? 1 : 0), mine: !!mine, url: g && g.url };
+  }
+  function showLike(card, item) {
+    const L = likeInfo(item), b = card.querySelector('.like');
+    b.textContent = (L.mine ? '♥ ' : '♡ ') + L.n; b.classList.toggle('on', L.mine);
+    b.title = L.url ? 'Like it! (opens its GitHub page: give it a 👍 there so it counts for everyone)' : 'Like it';
+  }
+  // ---- sound preview: the game's longest sound (its music, usually)
+  let tuneM = null, tuneBtn = null;
+  function stopTune() { if (tuneM) { clearInterval(tuneM.timer); tuneM.m.silence(); } if (tuneBtn) tuneBtn.textContent = '♪'; tuneM = tuneBtn = null; }
+  function playTune(p, btn) {
+    const was = tuneBtn; stopTune(); if (was === btn) return;
+    const snds = (p.sounds || []).filter(a => a && Array.isArray(a.steps));
+    if (!snds.length) return;
+    const a = snds.map(x => [PicoExport.songSteps(x), x]).sort((u, v) => v[0].length - u[0].length)[0];
+    const m = new PicoRuntimeJS.Machine({ w: 8, h: 8, palette: p.palette, transparent: 0, sprites: [], saveName: 'tune' });
+    const wv = { triangle: 1, saw: 2, noise: 3 }[a[1].wave] || 0;
+    m.snd.loop = false; m.sndPlay(1, m.sndNotes(a[0].map(n => n || 'R').join(' '), a[1].ms || 120, a[1].vol || 50).map(n => [n[0], n[1], n[2], wv]));
+    tuneM = { m, timer: setInterval(() => { m.sndTick(); if (!m.snd.q[1]) stopTune(); }, 10) };
+    tuneBtn = btn; btn.textContent = '■';
+  }
+  // ---- remix: open a copy as your own new project (with a note saying whose game it was)
+  async function remix(item, p) {
+    const r = JSON.parse(JSON.stringify(p));
+    r.name = String(item.title).slice(0, 30) + ' remix';
+    const s = (r.scripts || []).find(x => !x.blocks && !x.graph && typeof x.code === 'string');
+    if (s) s.code = '-- remix of "' + item.title + '" by ' + item.by + ' (from the PiLua gallery)\n' + s.code;
+    location.href = EDITOR + '#p=' + await PFMulti.pack(r);
+  }
+
   // ---- the cards
+  const cards = [];
   async function load() {
     let list = [];
     try { list = await (await fetch('gallery.json', { cache: 'no-store' })).json(); }
     catch (e) { $('#grid').innerHTML = '<p class="gmuted">Could not load the gallery.</p>'; return; }
+    const likes = loadLikes();
     const grid = $('#grid'); grid.textContent = '';
-    for (const item of list) {
+    list.forEach((item, idx) => {
       const card = document.createElement('div');
       card.className = 'gcard';
       card.innerHTML = '<div class="gthumb"><canvas></canvas></div><div class="gbody"><b>' + esc(item.title) + '</b><span class="gby">by ' + esc(item.by) + (item.blocks ? ' <i class="gtag">VPiLua</i>' : '') + '</span><p>' + esc(item.about) + '</p>' +
-        '<div class="grow"><button class="gbtn primary play">Play</button><button class="gbtn board" title="Put it on your board over USB">On my board</button><a class="gbtn" href="' + esc(EDITOR + '#p=' + item.code) + '">Open in PiLua</a></div></div>';
+        '<div class="grow"><button class="gbtn primary play">Play</button><button class="gbtn board" title="Put it on your board over USB">On my board</button><a class="gbtn" href="' + esc(EDITOR + '#p=' + item.code) + '">Open in PiLua</a></div>' +
+        '<div class="grow gsub"><button class="gbtn like">♡ 0</button><button class="gbtn tune" title="Listen to its music" hidden>♪</button><button class="gbtn remix" title="Make your own version: opens a copy as a new project">Remix</button><span class="gplays gmuted"></span></div></div>';
       grid.appendChild(card);
+      cards.push({ item, card, idx });
+    });
+    if (!list.length) { grid.innerHTML = '<p class="gmuted">No games yet. Be the first!</p>'; return; }
+    likes.then(() => { cards.forEach(c => showLike(c.card, c.item)); sortCards(); });
+    for (const { item, card } of cards) {
+      showLike(card, item); showPlays(card, item);
+      card.querySelector('.like').onclick = () => {
+        const all = store('pilua.gallery.likes', {}), k = keyOf(item), L = likeInfo(item);
+        if (all[k]) delete all[k]; else { all[k] = 1; if (L.url) window.open(L.url, '_blank', 'noopener'); }
+        keep('pilua.gallery.likes', all); showLike(card, item);
+      };
       let p;
       try { p = prep(await PFMulti.unpack(item.code)); } catch (e) { card.querySelector('.gthumb').textContent = 'broken link'; continue; }
+      if ((p.sounds || []).length) { const t = card.querySelector('.tune'); t.hidden = false; t.onclick = () => playTune(p, t); }
+      card.querySelector('.remix').onclick = () => remix(item, p);
       // thumbnail: what the game shows after a second
       try {
         const cv = card.querySelector('canvas'); cv.width = p.game.w; cv.height = p.game.h;
@@ -80,11 +144,28 @@
         const ctx = cv.getContext('2d');
         run.paint(ctx, ctx.createImageData(p.game.w, p.game.h));
       } catch (e) { card.querySelector('.gthumb').classList.add('gerr'); }
-      card.querySelector('.play').onclick = () => play(item, p);
-      card.querySelector('.board').onclick = () => { play(item, p); toBoard(item, p); };
+      card.querySelector('.play').onclick = () => { countPlay(item, card); play(item, p); };
+      card.querySelector('.board').onclick = () => { countPlay(item, card); play(item, p); toBoard(item, p); };
     }
-    if (!list.length) grid.innerHTML = '<p class="gmuted">No games yet. Be the first!</p>';
   }
+  function countPlay(item, card) { const all = store('pilua.gallery.plays', {}); all[keyOf(item)] = (all[keyOf(item)] || 0) + 1; keep('pilua.gallery.plays', all); showPlays(card, item); }
+  function showPlays(card, item) { const n = store('pilua.gallery.plays', {})[keyOf(item)] || 0; card.querySelector('.gplays').textContent = n ? 'you played it ' + n + '×' : ''; }
+  // sort and search
+  function sortCards() {
+    const how = $('#gSort').value, q = $('#gFind').value.trim().toLowerCase(), plays = store('pilua.gallery.plays', {});
+    const list = cards.slice();
+    if (how === 'liked') list.sort((a, b) => likeInfo(b.item).n - likeInfo(a.item).n || a.idx - b.idx);
+    else if (how === 'played') list.sort((a, b) => (plays[keyOf(b.item)] || 0) - (plays[keyOf(a.item)] || 0) || a.idx - b.idx);
+    else if (how === 'az') list.sort((a, b) => String(a.item.title).localeCompare(String(b.item.title)));
+    else if (how === 'new') list.sort((a, b) => b.idx - a.idx);
+    const grid = $('#grid');
+    for (const c of list) {
+      c.card.hidden = !!q && !(c.item.title + ' ' + c.item.by + ' ' + c.item.about).toLowerCase().includes(q);
+      grid.appendChild(c.card);
+    }
+  }
+  $('#gSort').onchange = sortCards;
+  $('#gFind').oninput = sortCards;
 
   // ---- the player
   let raf = 0, cur = null;
@@ -143,7 +224,7 @@
       if (!info.mp) { say('That board has no MicroPython yet: open PiLua, plug it in and click Firmware, then try again.', 'err'); return; }
       say('Uploading "' + game.name + '" (' + files.length + ' files)...');
       await ser.run(files, (m) => say(m));
-      say('Done! It is running on your board now. It is in the board\'s game menu too.', 'ok');
+      say('Done! It is running on your board now. It starts by itself every time the board is switched on (until you upload another game).', 'ok');
     } catch (e) {
       if (e.name === 'NotFoundError') say('No board picked.');
       else say('Upload failed: ' + e.message, 'err');
@@ -153,7 +234,7 @@
     }
   }
 
-  function stop() { cancelAnimationFrame(raf); if (cur && cur.m.silence) cur.m.silence(); cur = null; }
+  function stop() { stopTune(); cancelAnimationFrame(raf); if (cur && cur.m.silence) cur.m.silence(); cur = null; }
   $('#playClose').onclick = () => { stop(); $('#player').hidden = true; };
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { stop(); $('#player').hidden = true; $('#adder').hidden = true; }
@@ -163,9 +244,11 @@
   window.addEventListener('blur', () => { if (cur) { cur.m.keys = 0; cur.m.mkeys = 0; } });
   const scr = $('#playScreen');
   const mouse = (e) => { if (!cur) return; const r = scr.getBoundingClientRect(); cur.m.mouseMove((e.clientX - r.left) * scr.width / r.width, (e.clientY - r.top) * scr.height / r.height); };
-  window.addEventListener('mousemove', mouse);
-  scr.addEventListener('mousedown', (e) => { if (!cur || !(e.button in MOUSEBIT)) return; e.preventDefault(); mouse(e); cur.m.mkeys |= MOUSEBIT[e.button]; cur.m.mclick |= MOUSEBIT[e.button]; });
-  window.addEventListener('mouseup', (e) => { if (cur && e.button in MOUSEBIT) cur.m.mkeys &= ~MOUSEBIT[e.button]; });
+  window.addEventListener('pointermove', mouse);
+  scr.style.touchAction = 'none';
+  scr.addEventListener('pointerdown', (e) => { if (!cur || !(e.button in MOUSEBIT)) return; e.preventDefault(); mouse(e); cur.m.mkeys |= MOUSEBIT[e.button]; cur.m.mclick |= MOUSEBIT[e.button]; });
+  window.addEventListener('pointerup', (e) => { if (cur && e.button in MOUSEBIT) cur.m.mkeys &= ~MOUSEBIT[e.button]; });
+  window.addEventListener('pointercancel', () => { if (cur) cur.m.mkeys &= ~1; });
   scr.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ---- add your game: checks the link, then opens a ready-made GitHub issue

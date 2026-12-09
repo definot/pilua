@@ -279,6 +279,7 @@
       { label: 'Create script', fn: createScript },
       { label: 'Create map', fn: () => createMap() },
       { label: 'Create sound', fn: () => createSound() },
+      { label: 'Import PNG / sprite sheet...', fn: () => $('#pngFile').click() },
       '-',
       { label: 'Game settings (hardware)...', fn: () => show('hardware') },
     ],
@@ -291,6 +292,9 @@
     ],
     help: () => [
       { label: 'API docs', key: 'F1', fn: () => show('help') },
+      { label: 'Dictionary (every function, with examples)', fn: () => window.open('dictionary.html', '_blank') },
+      '-',
+      ...PFLessons.map(L => ({ label: 'Lesson: ' + L.title, fn: () => startLesson(L, lessonStepOf(L)) })),
       '-',
       ...PFExamples.map(ex => ({ label: 'Example: ' + ex.title, fn: () => addExample(ex) })),
       '-',
@@ -309,7 +313,7 @@
     f.oncontextmenu = (e) => {
       e.preventDefault();
       const k = f.dataset.folder;
-      if (k === 'sprites') openMenu(e.clientX, e.clientY, [{ label: 'Create sprite', fn: createSprite }]);
+      if (k === 'sprites') openMenu(e.clientX, e.clientY, [{ label: 'Create sprite', fn: createSprite }, { label: 'Import PNG / sprite sheet...', fn: () => $('#pngFile').click() }]);
       else if (k === 'scripts') openMenu(e.clientX, e.clientY, [{ label: 'Create script', fn: createScript }]);
       else if (k === 'maps') openMenu(e.clientX, e.clientY, [{ label: 'Create map', fn: () => createMap() }]);
       else if (k === 'sounds') openMenu(e.clientX, e.clientY, [{ label: 'Create sound', fn: () => createSound() }]);
@@ -889,7 +893,14 @@
     const [x, y] = c;
     if (tool === 'pick') { color = s.pixels[y * s.w + x]; setTool('pen'); renderPalette(); painting = false; return; }
     if (tool === 'fill') { if (first) { flood(s, x, y, paintColor); } painting = false; }
-    else s.pixels[y * s.w + x] = paintColor;
+    else {
+      // mirror drawing: the same pixel on the other side(s) too
+      const mr = $('#sprMirror').value, mx = s.w - 1 - x, my = s.h - 1 - y;
+      s.pixels[y * s.w + x] = paintColor;
+      if (mr === 'h' || mr === 'both') s.pixels[y * s.w + mx] = paintColor;
+      if (mr === 'v' || mr === 'both') s.pixels[my * s.w + x] = paintColor;
+      if (mr === 'both') s.pixels[my * s.w + mx] = paintColor;
+    }
     drawSprite();
   }
   sc.addEventListener('pointerdown', (ev) => {
@@ -908,6 +919,73 @@
   const endPaint = () => { if (tool === 'select') { selectUp(); return; } if (painting) { painting = false; save(); renderLists(); } };
   sc.addEventListener('pointerup', endPaint); sc.addEventListener('pointercancel', endPaint);
   sc.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // ---- import a PNG: one picture, or a sprite sheet cut into tiles (each tile a sprite, or all of them
+  // the frames of one animated sprite). Colours become the nearest palette colour; see-through = transparent.
+  let pngImg = null;
+  $('#pngFile').onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    const img = new Image(); img.src = URL.createObjectURL(f);
+    try { await img.decode(); } catch (err) { toast('That file is not a picture PiLua can read'); return; }
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+    const x = c.getContext('2d'); x.drawImage(img, 0, 0); URL.revokeObjectURL(img.src);
+    pngImg = { w: img.width, h: img.height, data: x.getImageData(0, 0, img.width, img.height).data };
+    const t = img.width <= 64 && img.height <= 64 ? 0 : img.width % 16 === 0 && img.height % 16 === 0 ? 16 : 8;
+    $('#pngName').value = f.name.replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9_]/g, '_').replace(/^(\d)/, 's$1') || 'pic';
+    $('#pngTW').value = t || img.width; $('#pngTH').value = t || img.height;
+    $('#pngMode').value = t ? 'sprites' : 'one';
+    $('#pngInfo').textContent = f.name + ': ' + img.width + ' × ' + img.height + ' pixels';
+    $('#pngModal').hidden = false; pngPreview();
+  };
+  function pngCut() {
+    const tw = Math.max(1, Math.min(64, +$('#pngTW').value || 8)), th = Math.max(1, Math.min(64, +$('#pngTH').value || 8));
+    const cols = Math.max(1, Math.floor(pngImg.w / tw)), rows = Math.max(1, Math.floor(pngImg.h / th));
+    const pal = P.palette.map(h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]);
+    const near = (r, g, b) => { let best = 0, bd = 1e9; pal.forEach((p, i) => { if (i === P.transparent) return; const d = (p[0] - r) ** 2 * 3 + (p[1] - g) ** 2 * 4 + (p[2] - b) ** 2 * 2; if (d < bd) { bd = d; best = i; } }); return best; };
+    const tiles = [];
+    for (let ty = 0; ty < rows; ty++) for (let tx = 0; tx < cols; tx++) {
+      const px = new Array(tw * th).fill(P.transparent); let any = false;
+      for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) {
+        const sx = tx * tw + i, sy = ty * th + j; if (sx >= pngImg.w || sy >= pngImg.h) continue;
+        const k = (sy * pngImg.w + sx) * 4, d = pngImg.data;
+        if (d[k + 3] >= 128) { px[j * tw + i] = near(d[k], d[k + 1], d[k + 2]); any = true; }
+      }
+      if (any) tiles.push(px);      // empty tiles of a sheet are skipped
+    }
+    return { tw, th, tiles };
+  }
+  function pngPreview() {
+    if (!pngImg) return;
+    const { tw, th, tiles } = pngCut(), cv = $('#pngCanvas'), n = Math.min(tiles.length, 64);
+    const k = Math.max(1, Math.floor(48 / Math.max(tw, th))), per = Math.max(1, Math.floor(480 / (tw * k + 4)));
+    cv.width = Math.min(n, per) * (tw * k + 4); cv.height = Math.ceil(n / per) * (th * k + 4) || 1;
+    const x = cv.getContext('2d'); x.clearRect(0, 0, cv.width, cv.height);
+    tiles.slice(0, n).forEach((px, t) => {
+      const ox = (t % per) * (tw * k + 4), oy = Math.floor(t / per) * (th * k + 4);
+      px.forEach((c, i) => { if (c === P.transparent) return; x.fillStyle = P.palette[c]; x.fillRect(ox + (i % tw) * k, oy + Math.floor(i / tw) * k, k, k); });
+    });
+    const mode = $('#pngMode').value;
+    $('#pngCount').textContent = tiles.length + ' tile' + (tiles.length === 1 ? '' : 's') + ' of ' + tw + '×' + th +
+      (mode === 'one' ? ' → 1 sprite with ' + Math.min(tiles.length, maxFrames()) + ' frame' + (tiles.length === 1 ? '' : 's') : ' → ' + tiles.length + ' sprites') +
+      (tiles.length > 64 ? ' (first 64 shown)' : '');
+  }
+  ['#pngTW', '#pngTH', '#pngMode'].forEach(q => $(q).addEventListener('input', pngPreview));
+  $('#pngCancel').onclick = () => { $('#pngModal').hidden = true; pngImg = null; };
+  $('#pngGo').onclick = () => {
+    if (!pngImg) return;
+    const { tw, th, tiles } = pngCut(); if (!tiles.length) { toast('The picture is empty (all see-through)'); return; }
+    const base = $('#pngName').value.replace(/[^A-Za-z0-9_]/g, '_') || 'pic';
+    const free = (n) => { let k = n, i = 2; while (P.sprites.some(s => s.name === k)) k = n + '_' + i++; return k; };
+    if ($('#pngMode').value === 'one') {
+      P.sprites.push(prepSprite({ name: free(base), w: tw, h: th, fps: 8, frames: tiles.slice(0, maxFrames()) }));
+    } else {
+      if (P.sprites.length + tiles.length > 255) { toast('That would be more than 255 sprites'); return; }
+      tiles.forEach((px, i) => P.sprites.push(prepSprite({ name: free(tiles.length === 1 ? base : base + '_' + i), w: tw, h: th, fps: 8, frames: [px] })));
+    }
+    curSprite = P.sprites.length - 1; selected = { kind: 'sprite', obj: P.sprites[curSprite] };
+    $('#pngModal').hidden = true; pngImg = null;
+    save(); show('sprite'); toast('Imported ' + tiles.length + ' tile' + (tiles.length === 1 ? '' : 's'));
+  };
 
   function addSprite(size = 8) {
     let n = P.sprites.length; while (P.sprites.some(s => s.name === 'sprite' + n)) n++;
@@ -1011,6 +1089,9 @@
     sb.hidden = !mapTile;
     $('#mapSolidName').textContent = mapTile || '';
     $('#mapSolidChk').checked = !!mapTile && P.solid.includes(mapTile);
+    const ab = autoBase(mapTile);
+    $('#mapAutoInfo').textContent = ab ? 'paints the ' + ab + '_0 ... ' + ab + '_15 set' : 'make a set from this tile:';
+    $('#mapMakeAuto').hidden = !mapTile || !!ab;
     $$('#mapLayers button').forEach(b => b.classList.toggle('on', b.dataset.ml === mapLayer));
     $('#mapUsage').textContent = 'map("' + m.name + '", 0, 0)   -- draw it\n' +
       (m.front && m.front.some(v => v) ? 'map("' + m.name + '", 0, 0, "front")\n  -- after the player\n' : '') +
@@ -1042,6 +1123,23 @@
       }
     }
     ctx.globalAlpha = 1;
+    if (mapDrag) {
+      const [c0, r0, c1, r1] = boxOf(m, mapDrag.a, mapDrag.b);
+      ctx.fillStyle = mapTool === 'select' ? 'rgba(76,141,255,.25)' : mapDrag.erase ? 'rgba(226,71,59,.3)' : 'rgba(255,255,255,.2)';
+      ctx.fillRect(c0 * cs, r0 * cs, (c1 - c0 + 1) * cs, (r1 - r0 + 1) * cs);
+      ctx.strokeStyle = mapTool === 'select' ? '#4c8dff' : '#fff'; ctx.lineWidth = 2;
+      ctx.strokeRect(c0 * cs + 1, r0 * cs + 1, (c1 - c0 + 1) * cs - 2, (r1 - r0 + 1) * cs - 2);
+    }
+    if (mapTool === 'stamp' && mapStamp && mapHover >= 0) {
+      const c0 = mapHover % m.w, r0 = (mapHover - c0) / m.w;
+      ctx.globalAlpha = 0.6;
+      for (let r = 0; r < mapStamp.h; r++) for (let c = 0; c < mapStamp.w; c++) {
+        const s = byName.get(mapStamp.cells[r * mapStamp.w + c]); if (!s) continue;
+        ctx.drawImage(sprCanvas(s), (c0 + c) * cs, (r0 + r) * cs, s.w / t * cs, s.h / t * cs);
+      }
+      ctx.globalAlpha = 1; ctx.strokeStyle = '#4c8dff'; ctx.lineWidth = 2;
+      ctx.strokeRect(c0 * cs + 1, r0 * cs + 1, mapStamp.w * cs - 2, mapStamp.h * cs - 2);
+    }
     if ($('#mapGrid').checked && cs >= 6) {
       ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 1; ctx.beginPath();
       for (let c = 0; c <= m.w; c++) { ctx.moveTo(c * cs + 0.5, 0); ctx.lineTo(c * cs + 0.5, cv.height); }
@@ -1058,6 +1156,48 @@
     const c = Math.floor((e.clientX - r.left) / r.width * m.w), w = Math.floor((e.clientY - r.top) / r.height * m.h);
     return (c >= 0 && w >= 0 && c < m.w && w < m.h) ? w * m.w + c : -1;
   }
+  // ---- auto-tile: a set of 16 sprites grass_0 ... grass_15, one for each way the neighbours can join
+  // (number = 1 if the tile above is the same set, + 2 right, + 4 below, + 8 left)
+  const autoBase = (n) => {
+    if (!n) return null;
+    const mm = /^(.*)_(\d+)$/.exec(n), b = mm ? mm[1] : n;
+    return P.sprites.some(s => s.name === b + '_0') && P.sprites.some(s => s.name === b + '_15') ? b : null;
+  };
+  function autoFix(m, L, cells) {
+    if (!$('#mapAuto').checked) return;
+    const todo = new Set();
+    for (const k of cells) {
+      const c = k % m.w, r = (k - c) / m.w;
+      todo.add(k); if (c > 0) todo.add(k - 1); if (c < m.w - 1) todo.add(k + 1); if (r > 0) todo.add(k - m.w); if (r < m.h - 1) todo.add(k + m.w);
+    }
+    for (const k of todo) {
+      const b = autoBase(L[k]); if (!b) continue;
+      const c = k % m.w, r = (k - c) / m.w;
+      const same = (cc, rr) => cc >= 0 && rr >= 0 && cc < m.w && rr < m.h && autoBase(L[rr * m.w + cc]) === b;
+      L[k] = b + '_' + ((same(c, r - 1) ? 1 : 0) | (same(c + 1, r) ? 2 : 0) | (same(c, r + 1) ? 4 : 0) | (same(c - 1, r) ? 8 : 0));
+    }
+  }
+  // make grass_0 ... grass_15 from one tile: a copy with a dark edge on every side that has no neighbour
+  function makeAutoSet() {
+    const base = (mapTile || '').replace(/_\d+$/, ''), src = P.sprites.find(s => s.name === mapTile);
+    if (!src) { toast('Pick a tile first'); return; }
+    const lum = (h) => parseInt(h.slice(1, 3), 16) * 3 + parseInt(h.slice(3, 5), 16) * 6 + parseInt(h.slice(5, 7), 16);
+    const edge = P.palette.map((h, i) => [lum(h), i]).filter(([, i]) => i !== P.transparent).sort((a, b) => a[0] - b[0])[0][1];
+    const px0 = src.frames[0];
+    let made = 0;
+    for (let mask = 0; mask < 16; mask++) {
+      const name = base + '_' + mask; if (P.sprites.some(s => s.name === name)) continue;
+      const px = px0.slice(), w = src.w, h = src.h;
+      for (let i = 0; i < w; i++) { if (!(mask & 1)) px[i] = edge; if (!(mask & 4)) px[(h - 1) * w + i] = edge; }
+      for (let j = 0; j < h; j++) { if (!(mask & 8)) px[j * w] = edge; if (!(mask & 2)) px[j * w + w - 1] = edge; }
+      P.sprites.push(prepSprite({ name, w, h, fps: src.fps, frames: [px] }));
+      if (P.solid.includes(src.name)) P.solid.push(name);
+      made++;
+    }
+    $('#mapAuto').checked = true;
+    save(); renderLists(); renderMapEditor();
+    toast(made ? 'Made ' + made + ' auto-tile sprites ' + base + '_0 ... ' + base + '_15 (edit them in the sprite editor)' : base + '_0 ... _15 are there already');
+  }
   function mapPaint(e) {
     const m = P.maps[curMap]; const i = mapCellAt(e); if (!m || i < 0) return;
     const erase = mapDown === 2 || mapTool === 'erase';
@@ -1066,24 +1206,64 @@
     const L = layerCells(m);
     if (mapTool === 'fill' && !erase) {
       const from = L[i]; if (from === v) return;
-      const st = [i];
+      const st = [i], done = [];
       while (st.length) {
         const k = st.pop(); if (L[k] !== from) continue;
-        L[k] = v; const c = k % m.w, r = (k - c) / m.w;
+        L[k] = v; done.push(k); const c = k % m.w, r = (k - c) / m.w;
         if (c > 0) st.push(k - 1); if (c < m.w - 1) st.push(k + 1); if (r > 0) st.push(k - m.w); if (r < m.h - 1) st.push(k + m.w);
       }
-    } else if (L[i] === v) return;
-    else L[i] = v;
+      autoFix(m, L, done);
+    } else if (L[i] === v || (v && autoBase(v) && autoBase(L[i]) === autoBase(v) && $('#mapAuto').checked)) return;
+    else { L[i] = v; autoFix(m, L, [i]); }
     drawMap(); save();
+  }
+  // rectangle and select (copy) tools drag a box; the stamp tool pastes what was copied
+  let mapDrag = null, mapStamp = null, mapHover = -1;
+  const boxOf = (m, a, b) => { const c0 = a % m.w, r0 = (a - c0) / m.w, c1 = b % m.w, r1 = (b - c1) / m.w; return [Math.min(c0, c1), Math.min(r0, r1), Math.max(c0, c1), Math.max(r0, r1)]; };
+  function mapDragEnd() {
+    const m = P.maps[curMap], d = mapDrag; mapDrag = null; if (!m || !d) return;
+    const [c0, r0, c1, r1] = boxOf(m, d.a, d.b), L = layerCells(m);
+    if (mapTool === 'select') {
+      const cells = [];
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) cells.push(L[r * m.w + c]);
+      mapStamp = { w: c1 - c0 + 1, h: r1 - r0 + 1, cells };
+      $('#mapStampBtn').disabled = false;
+      setMapTool('stamp'); toast('Copied ' + mapStamp.w + '×' + mapStamp.h + ': click to stamp it (empty cells are left alone)');
+      drawMap(); return;
+    }
+    const v = d.erase ? null : mapTile;
+    if (!v && !d.erase) { toast('Make a sprite first, then pick it as a tile'); drawMap(); return; }
+    const done = [];
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) { L[r * m.w + c] = v; done.push(r * m.w + c); }
+    autoFix(m, L, done); save(); drawMap();
+  }
+  function placeStamp(i) {
+    const m = P.maps[curMap]; if (!m || !mapStamp || i < 0) return;
+    const L = layerCells(m), c0 = i % m.w, r0 = (i - c0) / m.w, done = [];
+    for (let r = 0; r < mapStamp.h; r++) for (let c = 0; c < mapStamp.w; c++) {
+      const v = mapStamp.cells[r * mapStamp.w + c], cc = c0 + c, rr = r0 + r;
+      if (v && cc < m.w && rr < m.h) { L[rr * m.w + cc] = v; done.push(rr * m.w + cc); }
+    }
+    autoFix(m, L, done); save(); drawMap();
   }
   $('#mapCanvas').addEventListener('mousedown', (e) => {
     const m = P.maps[curMap]; if (!m) return;
     e.preventDefault();
     mapUndo.push({ m, cells: m.cells.slice(), front: m.front ? m.front.slice() : null }); if (mapUndo.length > 50) mapUndo.shift();
-    mapDown = e.button === 2 ? 2 : 1; mapPaint(e);
+    mapDown = e.button === 2 ? 2 : 1;
+    const i = mapCellAt(e);
+    if ((mapTool === 'rect' || mapTool === 'select') && i >= 0) { mapDrag = { a: i, b: i, erase: mapDown === 2 }; drawMap(); return; }
+    if (mapTool === 'stamp' && mapDown === 1) { placeStamp(i); return; }
+    mapPaint(e);
   });
-  $('#mapCanvas').addEventListener('mousemove', (e) => { if (mapDown && mapTool !== 'fill') mapPaint(e); });
-  window.addEventListener('mouseup', () => { mapDown = 0; });
+  $('#mapCanvas').addEventListener('mousemove', (e) => {
+    const i = mapCellAt(e);
+    if (mapDrag) { if (i >= 0 && i !== mapDrag.b) { mapDrag.b = i; drawMap(); } return; }
+    if (mapTool === 'stamp') { if (i !== mapHover) { mapHover = i; drawMap(); } if (mapDown === 1) placeStamp(i); return; }
+    if (mapDown && mapTool !== 'fill') mapPaint(e);
+  });
+  $('#mapCanvas').addEventListener('mouseleave', () => { if (mapHover >= 0) { mapHover = -1; drawMap(); } });
+  window.addEventListener('mouseup', () => { mapDown = 0; if (mapDrag) mapDragEnd(); });
   $('#mapCanvas').addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('keydown', (e) => {
     if (view === 'map' && (e.ctrlKey || e.metaKey) && e.key === 'z' && document.activeElement.tagName !== 'INPUT') {
@@ -1092,6 +1272,7 @@
   });
   window.addEventListener('resize', () => { if (view === 'map') drawMap(); });
   $('#mapGrid').onchange = () => drawMap();
+  $('#mapMakeAuto').onclick = () => makeAutoSet();
   $$('#mapLayers button').forEach(b => b.onclick = () => { mapLayer = b.dataset.ml; renderMapEditor(); });
   $('#mapName').oninput = (e) => {
     const m = P.maps[curMap]; if (!m) return;
@@ -1151,12 +1332,48 @@
     curSound = P.sounds.length - 1; selected = { kind: 'sound', obj: P.sounds[curSound] };
     save(); show('sound');
   }
+  // patterns: a sound can have several patterns (A, B, C ...) played in the order you type ("A A B A").
+  // a.steps is always the pattern being edited; a.pats holds all of them.
+  const PAT = 'ABCDEFGH';
+  function sndPats(a) {
+    if (!Array.isArray(a.pats) || !a.pats.length) { a.pats = [a.steps]; a.pat = 0; }
+    a.pat = Math.max(0, Math.min(a.pats.length - 1, a.pat | 0));
+    a.pats[a.pat] = a.steps;
+    return a.pats;
+  }
+  // the whole sound, patterns in order: [[note, pattern index, step], ...]
+  function sndSong(a) {
+    const pats = sndPats(a), out = [];
+    const order = String(a.order || '').toUpperCase().split(/[^A-H]+/).filter(Boolean).map(l => PAT.indexOf(l)).filter(i => i >= 0 && i < pats.length);
+    for (const i of (order.length ? order : pats.map((_, k) => k))) pats[i].forEach((n, k) => out.push([n, i, k]));
+    return out;
+  }
   function renderSoundEditor() {
     const a = P.sounds[curSound]; if (!a) { show('empty'); return; }
+    const pats = sndPats(a);
     $('#sndName').value = a.name; $('#sndMs').value = a.ms; $('#sndVol').value = a.vol; $('#sndLen').value = a.steps.length;
-    $('#sndOct').value = String(sndOct);
+    $('#sndOct').value = String(sndOct); $('#sndWave').value = a.wave || 'square';
+    const pb = $('#sndPats'); pb.textContent = '';
+    pats.forEach((_, i) => {
+      const b = document.createElement('button'); b.textContent = PAT[i]; b.className = i === a.pat ? 'on' : '';
+      b.title = 'Edit pattern ' + PAT[i] + ' (right click: delete it)';
+      b.onclick = () => { sndPats(a); a.pat = i; a.steps = a.pats[i]; save(); renderSoundEditor(); };
+      b.oncontextmenu = (e) => {
+        e.preventDefault(); if (pats.length < 2 || !confirm('Delete pattern ' + PAT[i] + '?')) return;
+        a.pats.splice(i, 1); a.pat = 0; a.steps = a.pats[0]; save(); renderSoundEditor();
+      };
+      pb.appendChild(b);
+    });
+    if (pats.length < PAT.length) {
+      const b = document.createElement('button'); b.textContent = '+'; b.title = 'New pattern (a copy of this one)';
+      b.onclick = () => { sndPats(a); a.pats.push(a.steps.slice()); a.pat = a.pats.length - 1; a.steps = a.pats[a.pat]; if (a.order) a.order += ' ' + PAT[a.pat]; save(); renderSoundEditor(); };
+      pb.appendChild(b);
+    }
+    $('#sndOrder').value = a.order || ''; $('#sndOrder').placeholder = pats.map((_, i) => PAT[i]).join(' ');
+    $('#sndOrderBox').hidden = pats.length < 2;
+    const song = sndSong(a);
     $('#sndUsage').textContent = 'sfx("' + a.name + '")\n  plays it once\nmusic("' + a.name + '")\n  over and over\nmusic()\n  stops the music\n\n' +
-      a.steps.length + ' steps, ' + (a.steps.length * a.ms / 1000).toFixed(2) + ' s';
+      (pats.length > 1 ? pats.length + ' patterns, ' : '') + song.length + ' steps, ' + (song.length * a.ms / 1000).toFixed(2) + ' s';
     drawSound();
   }
   function drawSound(playing) {
@@ -1175,7 +1392,7 @@
     for (let c = 0; c < a.steps.length; c += 4) { ctx.fillStyle = 'rgba(255,255,255,.04)'; ctx.fillRect(LBL + c * cw, 0, cw, cv.height); }
     ctx.strokeStyle = 'rgba(255,255,255,.07)';
     for (let c = 0; c <= a.steps.length; c++) { ctx.beginPath(); ctx.moveTo(LBL + c * cw + .5, 0); ctx.lineTo(LBL + c * cw + .5, cv.height); ctx.stroke(); }
-    if (playing != null) { ctx.fillStyle = 'rgba(76,141,255,.25)'; ctx.fillRect(LBL + playing * cw, 0, cw, cv.height); }
+    if (playing != null && playing >= 0) { ctx.fillStyle = 'rgba(76,141,255,.25)'; ctx.fillRect(LBL + playing * cw, 0, cw, cv.height); }
     a.steps.forEach((n, c) => {
       if (!n) return;
       let r = -1; for (let k = 0; k < SND_ROWS; k++) if (rowNote(k) === n) r = k;
@@ -1210,15 +1427,26 @@
   };
   window.addEventListener('mouseup', () => { if (sndPaint !== null) { sndPaint = null; renderLists(); renderSoundEditor(); } });
   $('#sndCanvas').oncontextmenu = (e) => e.preventDefault();
-  // the editor's own little player (square wave, like the buzzer)
-  let sndCtx = null;
+  // the editor's own little player (square, triangle, saw or noise - like the game's sound)
+  let sndCtx = null, noiseBuf = null;
   function audio() { if (!sndCtx) sndCtx = new (window.AudioContext || window.webkitAudioContext)(); return sndCtx; }
+  // one note: returns the node to stop
+  function voice(ctx, wave, hz, vol, t0, t1) {
+    const g = ctx.createGain(); g.connect(ctx.destination);
+    let src;
+    if (wave === 'noise') {
+      if (!noiseBuf) { noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+      src = ctx.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+      const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = hz * 2; f.Q.value = 0.7;
+      src.connect(f); f.connect(g); g.gain.value = vol / 100 * 0.5;
+    } else {
+      src = ctx.createOscillator(); src.type = wave === 'saw' ? 'sawtooth' : wave === 'triangle' ? 'triangle' : 'square';
+      src.frequency.value = hz; src.connect(g); g.gain.value = vol / 100 * (wave === 'triangle' ? 0.3 : wave === 'saw' ? 0.15 : 0.12);
+    }
+    src.start(t0); src.stop(t1); return src;
+  }
   function blip(n, a) {
-    try {
-      const ctx = audio(), o = ctx.createOscillator(), g = ctx.createGain(), t0 = ctx.currentTime;
-      o.type = 'square'; o.frequency.value = noteHzJS(n); g.gain.value = a.vol / 100 * 0.12;
-      o.connect(g); g.connect(ctx.destination); o.start(t0); o.stop(t0 + Math.min(0.25, a.ms / 1000));
-    } catch (e) { }
+    try { const ctx = audio(), t0 = ctx.currentTime; voice(ctx, a.wave, noteHzJS(n), a.vol, t0, t0 + Math.min(0.25, a.ms / 1000)); } catch (e) { }
   }
   function playLabel(on) { $('#sndPlay').textContent = on ? '■ Stop' : '▶ Play'; }
   function stopSound() {
@@ -1228,19 +1456,15 @@
   function playSound() {
     const a = P.sounds[curSound]; if (!a) return;
     if (sndPlayer) return stopSound();
-    const ctx = audio(), t0 = ctx.currentTime + 0.05, step = a.ms / 1000, osc = [];
-    a.steps.forEach((n, i) => {
-      if (!n) return;
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = 'square'; o.frequency.value = noteHzJS(n); g.gain.value = a.vol / 100 * 0.12;
-      o.connect(g); g.connect(ctx.destination); o.start(t0 + i * step); o.stop(t0 + (i + 1) * step); osc.push(o);
-    });
+    const ctx = audio(), t0 = ctx.currentTime + 0.05, step = a.ms / 1000, osc = [], song = sndSong(a);
+    song.forEach(([n], i) => { if (n) osc.push(voice(ctx, a.wave, noteHzJS(n), a.vol, t0 + i * step, t0 + (i + 1) * step)); });
     const start = performance.now();
     sndPlayer = {
       osc, timer: setInterval(() => {
         const i = Math.floor((performance.now() - start - 50) / a.ms);
-        if (i >= a.steps.length) return stopSound();
-        if (view === 'sound') drawSound(Math.max(0, i));
+        if (i >= song.length) return stopSound();
+        const at = song[Math.max(0, i)];
+        if (view === 'sound') drawSound(at && at[1] === a.pat ? at[2] : -1);
       }, 30)
     };
     playLabel(true);
@@ -1264,6 +1488,8 @@
     a.steps = a.steps.slice(0, n).concat(new Array(Math.max(0, n - a.steps.length)).fill(null)); save(); renderLists(); renderSoundEditor();
   };
   $('#sndOct').onchange = (e) => { sndOct = +e.target.value; drawSound(); };
+  $('#sndWave').onchange = (e) => { const a = P.sounds[curSound]; if (a) { a.wave = e.target.value; if (a.wave === 'square') delete a.wave; save(); blip(a.steps.find(Boolean) || 'C5', a); } };
+  $('#sndOrder').onchange = (e) => { const a = P.sounds[curSound]; if (a) { a.order = e.target.value.toUpperCase().replace(/[^A-H ]/g, ' ').replace(/\s+/g, ' ').trim(); save(); renderSoundEditor(); } };
   $('#addSound').onclick = () => createSound();
   $('#sndDel').onclick = () => {
     const a = P.sounds[curSound]; if (!a) return;
@@ -1322,7 +1548,7 @@
       A PSRAM chip soldered under the Teensy is found and used automatically: tick the box above, and maps can be up to 1000×1000 tiles and sprites up to 128 frames
       (without PSRAM too, but then they have to fit in 640 KB).
       The Teensy 4.1's own <b>SD card slot</b> works too (a FAT32 card): tick <b>Put this game on the SD card</b> and the game and its
-      <code>save_data</code> live on the card. The game menu shows the games in the Teensy and on the card (marked SD), so one card can hold lots of games.
+      <code>save_data</code> live on the card. The Teensy starts the game on the card at power-up.
       For a USB mouse or keyboard, pick <b>USB host port</b> below.</div>` : ''}
       <h3>Display</h3>
       <div class="grid">
@@ -1365,6 +1591,37 @@
         ${teensy ? 'Teensy: pick a Serial port by its RX pin (0, 7, 15, 16, 21, 25, 28 or 34); its TX pin is the one printed next to it (1, 8, 14, 17, 20, 24, 29, 35).'
           : esp ? 'ESP32: any two free pins.' : 'Pico: an RX pin of a UART (GP1, 13, 17, 29 or GP5, 9, 21, 25); TX is the pin before it unless you set one. Not the same UART as a mouse bridge.'}
         In the preview, run the game in two PiLua tabs: they are linked to each other.</div>`}
+      <h3>Tilt, joystick, vibration (optional)</h3>
+      <div class="grid">
+        ${num('Tilt sensor SDA pin (MPU6050)', 'hw', 'tilt_sda', { ph: 'none' })}
+        ${num('Tilt sensor SCL pin', 'hw', 'tilt_scl', { ph: 'none' })}
+        ${num('Joystick X pin (analog)', 'hw', 'joy_x', { ph: 'none' })}
+        ${num('Joystick Y pin (analog)', 'hw', 'joy_y', { ph: 'none' })}
+        ${num('Vibration motor pin', 'hw', 'vibrate', { ph: 'none' })}
+      </div>
+      <div class="note"><code>tilt()</code> gives x, y from -1 to 1: an <b>MPU6050</b> board on 3.3V, GND, SDA and SCL.
+        <code>joystick()</code> gives x, y from -1 to 1: a thumb stick's VRx / VRy on ${teensy ? 'analog pins (14 - 27, 38 - 41)' : esp ? 'ADC pins (32 - 39 on an ESP32)' : 'GP26, GP27 or GP28'} (+ 3.3V and GND); pushing it also presses the arrow buttons.
+        <code>vibrate(ms)</code>: a small motor through an NPN transistor (and a diode across the motor), not straight on the pin.
+        In the preview the mouse is the tilt and the arrow keys are the joystick.</div>
+      <h3>Touchscreen with a pen (optional)</h3>
+      <div class="grid">
+        ${sel('Touchscreen', 'touch', [['', 'None'], ['xpt2046', 'Resistive, XPT2046 chip (screens with a pen: T_CLK, T_CS, T_DIN, T_DO)']])}
+        ${hw.touch === 'xpt2046' ? `
+        ${num('T_CLK pin', 'hw', 'touch_clk', { ph: String(PicoExport.touchPins(hw.board)[0]) })}
+        ${num('T_DIN pin', 'hw', 'touch_din', { ph: String(PicoExport.touchPins(hw.board)[1]) })}
+        ${num('T_DO pin', 'hw', 'touch_do', { ph: String(PicoExport.touchPins(hw.board)[2]) })}
+        ${num('T_CS pin', 'hw', 'touch_cs', { ph: String(PicoExport.touchPins(hw.board)[3]) })}
+        ${num('T_IRQ pin (optional)', 'hw', 'touch_irq', { ph: 'none' })}
+        ${num('Raw X at the left edge', 'hw', 'touch_x0', { ph: '200' })}
+        ${num('Raw X at the right edge', 'hw', 'touch_x1', { ph: '3900' })}
+        ${num('Raw Y at the top edge', 'hw', 'touch_y0', { ph: '200' })}
+        ${num('Raw Y at the bottom edge', 'hw', 'touch_y1', { ph: '3900' })}
+        ${chk('Swap X and Y (the pen moves the wrong way round)', 'touch_swap')}` : ''}
+      </div>
+      ${hw.touch === 'xpt2046' ? `<div class="note">Wire the screen's touch pins to free pins of their own (not the screen's SCK / MOSI): <b>T_CLK</b>, <b>T_DIN</b>, <b>T_DO</b>, <b>T_CS</b> (and <b>T_IRQ</b> if you like). The pen then works as the mouse:
+        it moves the pointer and pressing is the left click, so <code>mouse_x()</code>, <code>mouse_y()</code> and <code>mouse_pressed()</code> work. <code>touch()</code> gives x, y, down.
+        If the pen point and the game don't line up: run <code>print(touch_raw())</code> in <code>_update</code>, touch each edge, and put the numbers in the boxes above
+        (left bigger than right is fine: that flips it). In the preview, the mouse, a finger or a pen on the game is the touch.</div>` : ''}
       ${esp ? '' : `<h3>USB mouse (optional)</h3>
       <div class="grid">
         ${sel('Mouse', 'mouse', [['', 'No mouse'], ['usb', teensy ? 'USB host port: mouse + keyboard (PiLua Teensy firmware)' : 'Wired to this board (PiLua mouse firmware)'], ['bridge', 'Through a bridge board (UART)']])}
@@ -1556,13 +1813,16 @@
     }
     machine.mouseMove(x, y);
   }
-  window.addEventListener('mousemove', (e) => { if (running && machine) mouseToGame(e); });
-  screen.addEventListener('mousedown', (e) => {
+  window.addEventListener('pointermove', (e) => { if (running && machine) mouseToGame(e); });
+  screen.style.touchAction = 'none';   // a pen or finger on the game is the mouse (not scrolling)
+  screen.addEventListener('pointerdown', (e) => {
     if (!running || !machine || !(e.button in MOUSEBIT)) return;
     e.preventDefault(); mouseToGame(e);
     machine.mkeys |= MOUSEBIT[e.button]; machine.mclick |= MOUSEBIT[e.button];
   });
-  window.addEventListener('mouseup', (e) => { if (machine && e.button in MOUSEBIT) machine.mkeys &= ~MOUSEBIT[e.button]; });
+  const mUp = (e) => { if (machine && e.button in MOUSEBIT) machine.mkeys &= ~MOUSEBIT[e.button]; };
+  window.addEventListener('pointerup', mUp);
+  window.addEventListener('pointercancel', (e) => { if (machine) machine.mkeys &= ~1; });
   screen.addEventListener('contextmenu', (e) => { if (running) e.preventDefault(); });
   // mouse_wheel(): one step per wheel notch, up = +1 (touchpads: every ~50 px of scrolling)
   let wheelPx = 0;
@@ -1722,6 +1982,114 @@
   }
   $('#btnRun').onclick = runGame;
   $('#btnStop').onclick = () => stopGame();
+
+
+  // ------------------------------------------------------------------ lessons
+  // A small box over the editor walks through a lesson (js/lessons.js) step by step and checks the
+  // game by running it for a moment without showing it.
+  let lesson = null;      // { L, step, ok }
+  function lessonScriptIndex(make) {
+    let i = P.scripts.findIndex(s => s.name === 'lesson');
+    if (i < 0 && make) { P.scripts.push({ name: 'lesson', code: '-- ' + lesson.L.title + ': type the lesson\'s code here\n\n' }); i = P.scripts.length - 1; save(); renderLists(); }
+    return i;
+  }
+  function startLesson(L, step = 0) {
+    lesson = { L, step: Math.max(0, Math.min(L.steps.length - 1, step)), ok: false };
+    try { localStorage.setItem('pilua.lesson', JSON.stringify({ id: L.id, step: lesson.step })); } catch (e) { }
+    const i = lessonScriptIndex(true);
+    if (L.steps[lesson.step].code || L.steps[lesson.step].answer) openScript(i);
+    renderLesson();
+  }
+  function renderLesson() {
+    const box = $('#lessonBox');
+    if (!lesson) { box.hidden = true; return; }
+    const { L, step } = lesson, st = L.steps[step];
+    box.hidden = false;
+    $('#lsTitle').textContent = L.title;
+    $('#lsStep').textContent = 'step ' + (step + 1) + ' of ' + L.steps.length;
+    $('#lsText').innerHTML = (step === 0 && L.intro ? '<p class="muted">' + L.intro + '</p>' : '') + st.text;
+    $('#lsCode').hidden = !st.code; $('#lsCode').textContent = st.code || '';
+    $('#lsHint').hidden = true; $('#lsHint').innerHTML = st.hint || '';
+    $('#lsHintBtn').hidden = !st.hint; $('#lsAnswer').hidden = !st.answer;
+    $('#lsMsg').textContent = ''; $('#lsMsg').className = 'lmsg';
+    $('#lsBack').disabled = step === 0;
+    $('#lsNext').textContent = step === L.steps.length - 1 ? 'Finish' : lesson.ok ? 'Next ▶' : 'Skip ▶';
+    $('#lsNext').classList.toggle('accent', !!lesson.ok);
+  }
+  function lessonTester() {
+    // all the Lua, without comments
+    const code = P.scripts.filter(s => typeof s.code === 'string').map(s => s.code).join('\n').replace(/--\[\[[\s\S]*?\]\]|--[^\n]*/g, '');
+    let compiled = null, cerr = null;
+    try { compiled = PicoRuntimeJS.compileGame(Transpiler.toJS(PicoExport.scriptsOf(P)).code); }
+    catch (e) { cerr = 'Your code has an error: ' + (e.luaMsg || e.message); }
+    const RT = PicoRuntimeJS.RT;
+    return {
+      code, project: P, W: P.game.w, H: P.game.h,
+      has: (re) => re.test(code),
+      run(n, keys = 0) {
+        if (cerr) return { error: cerr, frames: [] };
+        const was = RT.cur, frames = [];
+        const m = new PicoRuntimeJS.Machine({ w: P.game.w, h: P.game.h, palette: P.palette, transparent: P.transparent, sprites: spriteData(), log: () => { }, clock: 125, onHw: () => { }, saveName: 'lesson-test' });
+        m.sndOn = () => { };          // silent
+        let cur = null, depth = 0;
+        for (const k of Object.keys(m.api)) {
+          const f = m.api[k];
+          if (typeof f !== 'function' || k[0] === '_') continue;
+          m.api[k] = (...a) => { if (cur && depth === 0) cur.push([k, a.slice()]); depth++; try { return f(...a); } finally { depth--; } };
+        }
+        try {
+          RT.$G.c = 0;
+          const g = compiled(m.api, RT), init = g._init || g.init, upd = g._update || g.update, drw = g._draw || g.draw;
+          if (init) init();
+          for (let f = 0; f < n; f++) {
+            m.keys = typeof keys === 'function' ? keys(f) : keys; m.poll();
+            cur = []; frames.push(cur);
+            RT.$G.c = 0; if (upd) upd();
+            RT.$G.c = 0; if (drw) drw();
+            m.endFrame(); cur = null;
+          }
+          return { frames };
+        } catch (e) { return { error: 'The game stopped with an error: ' + (e.luaMsg || e.message), frames }; }
+        finally { RT.cur = was; }
+      },
+      calls(r, name) { const out = []; r.frames.forEach((fr, i) => fr.forEach(([k, a]) => { if (k === name) out.push([i, a]); })); return out; },
+    };
+  }
+  $('#lsCheck').onclick = () => {
+    if (!lesson) return;
+    let res;
+    try { res = lesson.L.steps[lesson.step].check(lessonTester()); } catch (e) { res = 'Could not check: ' + e.message; }
+    lesson.ok = res === true;
+    const msg = $('#lsMsg');
+    if (lesson.ok) {
+      const last = lesson.step === lesson.L.steps.length - 1;
+      msg.innerHTML = last ? '✓ Done! ' + (lesson.L.done || 'You finished the lesson.') : '✓ Well done! On to the next step.';
+      msg.className = 'lmsg ok';
+    } else { msg.textContent = '✗ Not yet: ' + res; msg.className = 'lmsg err'; }
+    $('#lsNext').textContent = lesson.step === lesson.L.steps.length - 1 ? 'Finish' : lesson.ok ? 'Next ▶' : 'Skip ▶';
+    $('#lsNext').classList.toggle('accent', lesson.ok);
+  };
+  $('#lsHintBtn').onclick = () => { $('#lsHint').hidden = !$('#lsHint').hidden; };
+  $('#lsAnswer').onclick = () => {
+    if (!lesson) return;
+    const st = lesson.L.steps[lesson.step], i = lessonScriptIndex(true), s = P.scripts[i];
+    if (s.code.replace(/--[^\n]*/g, '').trim() && !confirm('Replace the code in the "lesson" script with this step\'s answer?')) return;
+    s.code = st.answer; docs.delete(s); save(); openScript(i);
+    $('#lsMsg').textContent = 'The answer is in the lesson script: read it, then press Check.'; $('#lsMsg').className = 'lmsg';
+  };
+  $('#lsBack').onclick = () => { if (lesson && lesson.step > 0) startLesson(lesson.L, lesson.step - 1); };
+  $('#lsNext').onclick = () => {
+    if (!lesson) return;
+    if (lesson.step === lesson.L.steps.length - 1) { $('#lessonBox').hidden = true; lesson = null; try { localStorage.removeItem('pilua.lesson'); } catch (e) { } toast('Lesson finished!'); return; }
+    startLesson(lesson.L, lesson.step + 1);
+  };
+  $('#lsClose').onclick = () => { $('#lessonBox').hidden = true; lesson = null; toast('Lesson closed: Help → Lessons picks it up again where you were'); };
+  // carry on with a lesson after a reload
+  try {
+    const saved = JSON.parse(localStorage.getItem('pilua.lesson') || 'null'), L = saved && PFLessons.find(x => x.id === saved.id);
+    if (L) setTimeout(() => startLesson(L, saved.step), 300);
+  } catch (e) { }
+  function lessonStepOf(L) { try { const s = JSON.parse(localStorage.getItem('pilua.lesson') || 'null'); return s && s.id === L.id ? s.step : 0; } catch (e) { return 0; } }
 
   // ------------------------------------------------------------------ files
   function download(blob, name) {
@@ -2188,6 +2556,18 @@
       ['add_score(name, score)', 'High scores: put a score in the top 10 that is saved on the board (it stays after switching off). Gives its place 1-10, or nil if it was too low.'],
       ['is_high_score(score)', 'true if the score would get into the top 10: then ask for a name.'],
       ['name = name_entry(x, y, [colour])', 'Arcade-style 3-letter name entry. Call it every frame in _draw: up/down change the letter, left/right move, A goes on. It gives the name when A is pressed on the last letter, nil until then: <code>local n = name_entry(40, 60) if n then add_score(n, score) end</code>'],
+      ['after(2, fn)  /  every(0.5, fn)', 'Timers: <code>after(2, function() scene("menu") end)</code> calls the function once, 2 seconds from now; <code>every</code> calls it again and again. Both give a number: <code>cancel(n)</code> stops that timer, <code>cancel()</code> all of them.'],
+      ['tween(t, "x", to, [seconds], [ease], [done])', 'Glide <code>t.x</code> smoothly to a new value: <code>tween(player, "x", 100, 0.5, "bounce")</code>. Eases: "out" (default), "in", "inout", "linear", "bounce", "elastic", "back". <code>done</code> is a function called at the end. <code>tweening(t)</code> is true while it moves.'],
+      ['shake([strength], [seconds])', 'Shake the screen: <code>shake(3, 0.4)</code> (explosions, hits).'],
+      ['flash([colour], [frames])', 'Fill the whole screen with a colour for a frame: <code>flash(7)</code>.'],
+      ['fade(amount, [seconds], [colour])', 'Darken everything: <code>fade(1, 0.5)</code> fades to black in half a second, <code>fade(0, 0.5)</code> back. A colour fades to that colour instead (7 = white).'],
+      ['transition(kind, [seconds], [scene])', 'Close the screen, switch to a scene halfway, open it again: <code>transition("wipe", 0.6, "level2")</code>. Kinds: "fade", "wipe", "bars". Instead of a scene name you can give a function.'],
+      ['pal(colour, new_colour)', 'Draw one colour as another from now on (sprites too): <code>pal(8, 12)</code> makes red things blue, e.g. a second player or a hurt flash. <code>pal()</code> puts all colours back.'],
+      ['x, y = tilt()', 'How far the board leans, from -1 to 1 (an MPU6050 tilt sensor: pins in Hardware settings). In the preview it is where the mouse is; in an exported web page on a phone, the phone\'s own tilt.'],
+      ['x, y = joystick()', 'An analog thumb stick, from -1 to 1 (pins in Hardware settings); pushing it also presses the arrow buttons. In the preview: the arrow keys.'],
+      ['vibrate([ms], [strength])', 'Buzz a vibration motor (pin in Hardware settings) for ms milliseconds; on a phone (exported web page) the phone vibrates.'],
+      ['touch()', 'x, y, down: where the pen or finger is on a touchscreen (Hardware settings). The pen also works as the mouse: mouse_x(), mouse_y(), mouse_pressed().'],
+      ['touch_raw()', 'raw x, raw y, pressure from the touch chip: print them at the screen edges to calibrate it in Hardware settings.'],
       ['draw_scores(x, y, [colour])', 'Draw the top-10 table. <code>high_scores()</code> gives it as a list of {name=, score=}; <code>clear_scores()</code> empties it.'],
       ['lerp(a, b, t)', 'The value t of the way from a to b (0 = a, 1 = b, 0.5 = halfway). Every frame, <code>z = lerp(z, target, 0.1)</code> glides z smoothly to target: great for smooth zooms, cameras and health bars.'],
       ['a +/- 5 b  /  near(a, b, 5)', 'true when a is within 5 of b (between b - 5 and b + 5). <code>if player.x +/- 5 coin.x then</code>. You can also type <code>±</code>.'],

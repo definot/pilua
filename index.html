@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
-<link rel="stylesheet" href="css/style.css?v=81">
+<link rel="stylesheet" href="css/style.css?v=83">
 </head>
 <body>
 <div class="menubar" id="menubar">
@@ -85,6 +85,7 @@
         <button id="sprShiftR" title="Nudge right">&#9654;</button>
         <button id="sprShiftU" title="Nudge up">&#9650;</button>
         <button id="sprShiftD" title="Nudge down">&#9660;</button>
+        <label title="Mirror drawing: the pen and eraser also draw on the other side">Mirror <select id="sprMirror"><option value="">off</option><option value="h">&harr; left / right</option><option value="v">&varr; top / bottom</option><option value="both">both</option></select></label>
         <button id="sprClear" title="Clear">Clear</button>
         <span class="sep"></span>
         <button id="sprDup">Duplicate</button>
@@ -137,6 +138,9 @@
           <button data-mt="paint" class="on" title="Paint with the chosen sprite (left click)"><i class="ico" data-i="pen"></i> Paint</button>
           <button data-mt="erase" title="Erase (or right click)"><i class="ico" data-i="erase"></i> Erase</button>
           <button data-mt="fill" title="Fill an area"><i class="ico" data-i="fill"></i> Fill</button>
+          <button data-mt="rect" title="Drag a rectangle of the chosen tile (right drag erases one)">&#9645; Rect</button>
+          <button data-mt="select" title="Drag a box to copy those tiles, then click to stamp them"><i class="ico" data-i="select"></i> Copy</button>
+          <button data-mt="stamp" id="mapStampBtn" disabled title="Stamp what you copied (empty cells are left alone)">&#10697; Stamp</button>
         </div>
         <span class="sep"></span>
         <div class="tools" id="mapLayers" title="Back: the level (walls, floor). Front: drawn over the player with map(name, x, y, &quot;front&quot;)">
@@ -155,6 +159,10 @@
             <div class="ptitle">Tiles <span class="hint">pick a sprite to paint with</span></div>
             <div id="mapTiles" class="maptiles"></div>
             <label id="mapSolid" class="mapsolid" title="Solid tiles stop move_and_collide (walls, floors)"><input type="checkbox" id="mapSolidChk"> <b id="mapSolidName"></b> is solid (a wall)</label>
+            <div class="mapsolid" title="Auto-tile: with sprites grass_0 ... grass_15, painting picks the right edge and corner piece by itself">
+              <label><input type="checkbox" id="mapAuto" checked> Auto-tile</label> <span id="mapAutoInfo" class="muted small"></span>
+              <button id="mapMakeAuto" class="mini2">Make set</button>
+            </div>
           </div>
           <div class="panel small">
             <div class="ptitle">Use it in Lua</div>
@@ -173,6 +181,10 @@
         <label>Volume <input id="sndVol" type="number" min="1" max="100" class="w50"></label>
         <label>Steps <input id="sndLen" type="number" min="1" max="128" class="w50"></label>
         <label title="The lowest octave shown">Octave <select id="sndOct"><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+        <label title="The kind of sound. On the board's buzzer, triangle and saw sound softer and thinner, noise is a crunchy rumble (explosions, drums)">Wave <select id="sndWave"><option value="square">square</option><option value="triangle">triangle</option><option value="saw">saw</option><option value="noise">noise</option></select></label>
+        <span class="sep"></span>
+        <span class="tools" id="sndPats" title="Patterns: parts of a tune you can repeat"></span>
+        <label id="sndOrderBox" title="The order the patterns play in, e.g. A A B A">Order <input id="sndOrder" class="w100" spellcheck="false"></label>
         <span class="sep"></span>
         <button id="sndPlay" class="accent" title="Listen (Space)">▶ Play</button>
         <button id="sndClear" title="Remove all notes">Clear</button>
@@ -185,7 +197,8 @@
           <div class="panel small">
             <div class="ptitle">How it works</div>
             <div class="muted">Click a square to put a note on that step (one note per step), click it again to take it away. Right click empties a step.
-              Each step lasts <i>Step</i> ms; an empty step is a rest. Sounds are square-wave beeps, just like the buzzer on the board.</div>
+              Each step lasts <i>Step</i> ms; an empty step is a rest. <b>Wave</b> picks square, triangle, saw or noise (drums, explosions).
+              For music, <b>+</b> makes another pattern (A, B, C ...) and <b>Order</b> says how they follow each other, like <code>A A B A</code>.</div>
           </div>
           <div class="panel small">
             <div class="ptitle">Use it in Lua</div>
@@ -311,6 +324,32 @@
     </div>
   </div>
 
+  <div id="lessonBox" class="lessonbox" hidden>
+    <div class="lhead"><b id="lsTitle"></b><span id="lsStep" class="small muted"></span><div class="spacer"></div><button id="lsClose" title="Close the lesson (Help → Lessons opens it again)">&times;</button></div>
+    <div id="lsText" class="ltext"></div>
+    <pre id="lsCode" class="lcode"></pre>
+    <div id="lsHint" class="lhint small" hidden></div>
+    <div id="lsMsg" class="lmsg"></div>
+    <div class="row"><button id="lsCheck" class="accent">Check</button><button id="lsHintBtn">Hint</button><button id="lsAnswer" title="Put this step's code in the lesson script">Show answer</button><div class="spacer"></div><button id="lsBack" title="Back a step">&#9664;</button><button id="lsNext">Next &#9654;</button></div>
+  </div>
+  <input type="file" id="pngFile" accept="image/png,image/gif,image/bmp,image/webp" hidden>
+  <div id="pngModal" class="modal" hidden>
+    <div class="modalbox fwbox">
+      <div class="toolbar"><b>Import a picture</b><span id="pngInfo" class="small muted"></span></div>
+      <div class="fwbody">
+        <div class="row">
+          <label>Name <input id="pngName" class="w140" spellcheck="false"></label>
+          <label>Tile <input id="pngTW" type="number" min="1" max="64" class="w50"> &times; <input id="pngTH" type="number" min="1" max="64" class="w50"></label>
+          <label>As <select id="pngMode"><option value="sprites">separate sprites (name_0, name_1 ...)</option><option value="one">one animated sprite (tiles = frames)</option></select></label>
+        </div>
+        <div id="pngCount" class="small muted"></div>
+        <div class="pngprev"><canvas id="pngCanvas"></canvas></div>
+        <div class="small muted">Colours become the nearest colour of your palette; see-through pixels become transparent. Empty tiles are skipped.</div>
+        <div class="row"><button id="pngGo" class="accent">Import</button><button id="pngCancel">Cancel</button></div>
+      </div>
+    </div>
+  </div>
+
   <div id="fileModal" class="modal" hidden>
     <div class="modalbox">
       <div class="toolbar">
@@ -334,21 +373,22 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
-<script src="js/icons.js?v=81"></script>
-<script src="js/lua_parser.js?v=81"></script>
-<script src="js/transpiler.js?v=81"></script>
-<script src="js/font.js?v=81"></script>
-<script src="js/runtime_js.js?v=81"></script>
-<script src="js/runtime_py.js?v=81"></script>
-<script src="js/export.js?v=81"></script>
-<script src="js/flasher.js?v=81"></script>
-<script src="js/sample.js?v=81"></script>
-<script src="js/examples.js?v=81"></script>
-<script src="js/hints.js?v=81"></script>
-<script src="js/friendly.js?v=81"></script>
-<script src="js/explain.js?v=81"></script>
-<script src="js/graph.js?v=81"></script>
-<script src="js/multiplayer.js?v=81"></script>
-<script src="js/app.js?v=81"></script>
+<script src="js/icons.js?v=83"></script>
+<script src="js/lua_parser.js?v=83"></script>
+<script src="js/transpiler.js?v=83"></script>
+<script src="js/font.js?v=83"></script>
+<script src="js/runtime_js.js?v=83"></script>
+<script src="js/runtime_py.js?v=83"></script>
+<script src="js/export.js?v=83"></script>
+<script src="js/flasher.js?v=83"></script>
+<script src="js/sample.js?v=83"></script>
+<script src="js/examples.js?v=83"></script>
+<script src="js/lessons.js?v=83"></script>
+<script src="js/hints.js?v=83"></script>
+<script src="js/friendly.js?v=83"></script>
+<script src="js/explain.js?v=83"></script>
+<script src="js/graph.js?v=83"></script>
+<script src="js/multiplayer.js?v=83"></script>
+<script src="js/app.js?v=83"></script>
 </body>
 </html>

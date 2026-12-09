@@ -271,6 +271,9 @@ li.CodeMirror-hint-active .hint-desc { color: #dbe6ff; }
 .maptiles button.solid { box-shadow: inset 0 0 0 2px #e2473b; }
 .mapsolid { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; }
 .mapsolid[hidden] { display: none; }
+.mapsolid { flex-wrap: wrap; }
+.mini2 { padding: 2px 8px; font-size: 11px; }
+.mini2[hidden] { display: none; }
 
 /* friendly errors */
 .console .tip { color: #e6c07b; } .console .dim { color: #6b717c; }
@@ -393,3 +396,22 @@ select.ngcol { color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; font-weight
 /* a board error line that opens the Lua script at that line */
 .console .luajump { cursor: pointer; text-decoration: underline dotted; }
 .console .luajump:hover { color: #fff; }
+
+/* picture import */
+.pngprev { max-height: 300px; overflow: auto; background: repeating-conic-gradient(#2a2a30 0 25%, #222228 0 50%) 0 0 / 16px 16px; border-radius: 6px; padding: 6px; }
+.pngprev canvas { display: block; image-rendering: pixelated; }
+
+/* lessons */
+.lessonbox { position: fixed; left: 250px; bottom: 16px; width: min(400px, 60vw); max-height: 70vh; overflow: auto; z-index: 40; background: var(--panel); border: 1px solid #4c8dff; border-radius: 10px; box-shadow: 0 12px 40px rgba(0, 0, 0, .5); padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.lessonbox[hidden] { display: none; }
+.lessonbox .lhead { display: flex; align-items: center; gap: 8px; }
+.lessonbox .lhead button { padding: 0 8px; }
+.lessonbox .ltext p { margin: 0 0 6px; }
+.lessonbox .ltext { line-height: 1.5; }
+.lessonbox .lcode { margin: 0; padding: 8px 10px; background: #121318; border-radius: 6px; font: 12px var(--mono, monospace); white-space: pre-wrap; user-select: text; }
+.lessonbox .lcode[hidden], .lessonbox .lhint[hidden], .lessonbox button[hidden] { display: none; }
+.lessonbox .lhint { background: rgba(76, 141, 255, .1); border-radius: 6px; padding: 6px 8px; }
+.lessonbox .lmsg:empty { display: none; }
+.lessonbox .lmsg.ok { color: #5ccf5a; }
+.lessonbox .lmsg.err { color: #ff8a80; }
+.lessonbox .row { display: flex; gap: 6px; align-items: center; }

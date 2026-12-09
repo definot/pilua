@@ -223,6 +223,11 @@
       this.W = opts.w; this.H = opts.h;
       this.palette = opts.palette.map(h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]);
       this.transparent = opts.transparent;
+      this.pal0 = this.palette.map(c => c.slice());   // the game's own colours (fade / pal change this.palette)
+      this.dpal = Array.from({ length: 16 }, (_, i) => i);   // pal(a, b): colour a is drawn as b
+      this.fadev = 0; this.fadec = 0; this.fadeGo = null;
+      this.tmr = []; this.tmrN = 0; this.tw = [];         // after / every, tween
+      this.shk = null; this.fl = [0, 0]; this.trn = null;  // shake, flash, transition
       this.sprites = opts.sprites; // [{name,w,h,fps,frames:[Uint8Array]}]
       // "walk" -> [i, -1] (animate), "walk.2" -> [i, 1] (frame 2; frames count from 1 in Lua)
       this.sprNames = new Map();
@@ -274,7 +279,7 @@
     }
     buildApi() {
       const M = this, F = Math.floor;
-      const col = (c, d = 7) => (c === undefined ? d : (Math.trunc(c) & 15));
+      const col = (c, d = 7) => M.dpal[(c === undefined ? d : Math.trunc(c)) & 15];
       const bi = (i) => typeof i === 'string' ? ({ left: 0, right: 1, up: 2, down: 3, a: 4, b: 5, x: 6, y: 7, bootsel: 8 })[i] ?? 99 : Math.trunc(i);
       // mouse buttons: "left" "right" "middle", or 1 2 3; nothing = left
       const mbi = (b) => b === undefined ? 0 : typeof b === 'string' ? ({ left: 0, right: 1, middle: 2 })[b] ?? 99 : Math.trunc(b) - 1;
@@ -411,7 +416,7 @@
             for (let i = 0; i < s.w; i++) {
               const xx = x + i; if (xx < 0 || xx >= M.W) continue;
               const c = px[sj * s.w + (flx ? s.w - 1 - i : i)];
-              if (c !== tr) M.fb[yy * M.W + xx] = c;
+              if (c !== tr) M.fb[yy * M.W + xx] = M.dpal[c];
             }
           }
         },
@@ -431,7 +436,7 @@
             for (let i = 0; i < d; i++) {
               const xx = ox + i; if (xx < 0 || xx >= M.W) continue;
               const dx = bx + i + 0.5 - w / 2, u = dx * ca + u0, v = v0 - dx * sa;
-              if (u >= 0 && u < w && v >= 0 && v < h) { const c = px[F(v) * w + F(u)]; if (c !== tr) M.fb[yy * M.W + xx] = c; }
+              if (u >= 0 && u < w && v >= 0 && v < h) { const c = px[F(v) * w + F(u)]; if (c !== tr) M.fb[yy * M.W + xx] = M.dpal[c]; }
             }
           }
         },
@@ -447,7 +452,8 @@
         load_sounds: (lst) => {
           for (let i = 1; ; i++) {
             const s = lst.get(i); if (s === undefined) break;
-            M.sounds.set(s.get('name'), M.sndNotes(s.get('notes'), s.get('ms') || 120, s.get('vol') || 50));
+            const wv = { triangle: 1, saw: 2, noise: 3 }[s.get('wave')] || 0;
+            M.sounds.set(s.get('name'), M.sndNotes(s.get('notes'), s.get('ms') || 120, s.get('vol') || 50).map(n => [n[0], n[1], n[2], wv]));
           }
         },
         sfx: (name) => M.sndPlay(0, name === undefined || name === null || name === false ? null : M.sound(name)),
@@ -455,6 +461,15 @@
         link_send: (v) => { const ch = M.linkOpen(); if (ch) ch.postMessage(JSON.stringify(M.linkOut(v))); },
         link_recv: () => { M.linkOpen(); return M.lnk.inbox.length ? M.lnk.inbox.shift() : undefined; },
         link_connected: () => { M.linkOpen(); return M.lnk.seen > 0 && performance.now() - M.lnk.seen < 1500; },
+        // tilt sensor / joystick / vibration: in the preview the mouse is the tilt (how far it is from the
+        // middle of the screen; a phone's own tilt on an exported web page), the arrow keys are the joystick
+        tilt: () => {
+          if (M.devTilt) return [M.devTilt[0], M.devTilt[1]];
+          const c = (v) => Math.max(-1, Math.min(1, v));
+          return [c((M.mx - M.W / 2) / (M.W / 2)), c((M.my - M.H / 2) / (M.H / 2))];
+        },
+        joystick: () => [((M.bnow >> 1) & 1) - (M.bnow & 1), ((M.bnow >> 3) & 1) - ((M.bnow >> 2) & 1)],
+        vibrate: (ms = 100) => { try { if (navigator.vibrate) navigator.vibrate(ms > 0 ? Math.trunc(ms) : 0); } catch (e) { } },
         sound_playing: (ch) => ch === 'music' ? M.snd.end[1] !== 0 : M.snd.end[0] !== 0,
         // particles: a burst of dots that fly out, fall and fade (moved and drawn at the end of the frame)
         particles: (x, y, c = 7, n = 12, speed = 2, life = 20) => {
@@ -477,7 +492,106 @@
             }
             M.parts = keep;
           };
-          M.endFrame = () => { if (M.parts.length && !M.pdrawn) M.pstep(false); M.pdrawn = false; };
+          M.endFrame = () => { if (M.parts.length && !M.pdrawn) M.pstep(false); M.pdrawn = false; M.fxPost(); };
+        })(),
+        // ---- palette swaps and fades (the same rules as on the board)
+        pal: (a, b) => {
+          if (a === undefined || a === null) for (let i = 0; i < 16; i++) M.dpal[i] = i;
+          else M.dpal[Math.trunc(a) & 15] = Math.trunc(b === undefined || b === null ? a : b) & 15;
+        },
+        fade: (v = 1, sec = 0, c = 0) => {
+          M.fadec = Math.trunc(c) & 15; v = Math.max(0, Math.min(1, Number(v)));
+          if (sec > 0) M.fadeGo = [M.fadev, v, performance.now(), sec * 1000];
+          else { M.fadeGo = null; M.fadev = v; M.palApply(); }
+        },
+        // ---- timers and tweens
+        after: (sec, fn) => M.timer(sec, fn, false),
+        every: (sec, fn) => M.timer(sec, fn, true),
+        cancel: (n) => { if (n === undefined || n === null) M.tmr = []; else M.tmr = M.tmr.filter(t => t[0] !== n); },
+        tween: (t, k, to, sec = 0.5, ease = 'out', done) => {
+          M.tw = M.tw.filter(w => !(w[0] === t && w[1] === k));
+          const a = t.get(k);
+          M.tw.push([t, k, typeof a === 'number' ? a : 0, to, performance.now(), Math.max(1, sec * 1000), ease || 'out', done]);
+        },
+        tweening: (t, k) => M.tw.some(w => (t === undefined || t === null || w[0] === t) && (k === undefined || k === null || w[1] === k)),
+        // ---- screen effects
+        shake: (s = 2, sec = 0.3) => { M.shk = [Number(s), performance.now(), Math.max(1, sec * 1000)]; },
+        flash: (c = 7, frames = 1) => { M.fl = [Math.trunc(c) & 15, Math.max(1, Math.trunc(frames))]; },
+        transition: (kind = 'fade', sec = 0.6, then) => { M.trn = [String(kind), performance.now(), Math.max(2, sec * 1000), then, false]; },
+        _fxinit: (() => {
+          M.palApply = () => {
+            const k = M.fadev, t = M.pal0[M.fadec];
+            for (let i = 0; i < 16; i++) { const c = M.pal0[i]; for (let j = 0; j < 3; j++) M.palette[i][j] = Math.round(c[j] + (t[j] - c[j]) * k); }
+          };
+          M.timer = (sec, fn, rep) => { const ms = Math.max(1, sec * 1000); M.tmr.push([++M.tmrN, performance.now() + ms, rep ? ms : 0, fn]); return M.tmrN; };
+          const ease = (e, p) => {
+            switch (e) {
+              case 'linear': return p;
+              case 'in': return p * p;
+              case 'inout': return p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) * (1 - p);
+              case 'back': { const q = p - 1; return 1 + 2.70158 * q * q * q + 1.70158 * q * q; }
+              case 'elastic': return p <= 0 || p >= 1 ? p : Math.pow(2, -10 * p) * Math.sin((p * 10 - 0.75) * 2.0944) + 1;
+              case 'bounce':
+                if (p < 1 / 2.75) return 7.5625 * p * p;
+                if (p < 2 / 2.75) { p -= 1.5 / 2.75; return 7.5625 * p * p + 0.75; }
+                if (p < 2.5 / 2.75) { p -= 2.25 / 2.75; return 7.5625 * p * p + 0.9375; }
+                p -= 2.625 / 2.75; return 7.5625 * p * p + 0.984375;
+              default: return 1 - (1 - p) * (1 - p);
+            }
+          };
+          M.fxTick = () => {
+            const now = performance.now();
+            for (const t of M.tmr.slice()) {
+              if (now >= t[1] && M.tmr.includes(t)) {
+                if (t[2]) { t[1] += t[2]; if (now >= t[1]) t[1] = now + t[2]; } else M.tmr = M.tmr.filter(x => x !== t);
+                t[3]();
+              }
+            }
+            for (const w of M.tw.slice()) {
+              const p = Math.min(1, (now - w[4]) / w[5]);
+              w[0].set(w[1], p >= 1 ? w[3] : w[2] + (w[3] - w[2]) * ease(w[6], p));
+              if (p >= 1) { M.tw = M.tw.filter(x => x !== w); if (w[7]) w[7](); }
+            }
+            if (M.fadeGo) {
+              const [a, b, t0, ms] = M.fadeGo, p = Math.min(1, (now - t0) / ms);
+              M.fadev = a + (b - a) * p; if (p >= 1) M.fadeGo = null; M.palApply();
+            }
+            if (M.trn) {
+              const T = M.trn, p = (now - T[1]) / T[2];
+              if (p >= 0.5 && !T[4]) {
+                T[4] = true;
+                if (typeof T[3] === 'function') T[3]();
+                else if (T[3] !== undefined && T[3] !== null && T[3] !== false) api.scene(T[3]);
+              }
+              if (T[0] === 'fade') { M.fadev = Math.min(1, Math.max(0, 1 - Math.abs(1 - 2 * p))); M.palApply(); }
+              if (p >= 1) { if (T[0] === 'fade') { M.fadev = 0; M.palApply(); } M.trn = null; }
+            }
+          };
+          M.fxPost = () => {
+            const W = M.W, H = M.H, fb = M.fb;
+            if (M.trn && M.trn[0] !== 'fade') {
+              const p = Math.min(1, (performance.now() - M.trn[1]) / M.trn[2]), k = 1 - Math.abs(1 - 2 * p);
+              if (M.trn[0] === 'bars') { const bh = Math.ceil(H / 8); for (let i = 0; i < 8; i++) M.fillRect(0, i * bh, W, Math.ceil(bh * k - 0.01), 0); }
+              else if (p < 0.5) M.fillRect(0, 0, Math.ceil(W * k - 0.01), H, 0);
+              else { const x = Math.trunc(W * (1 - k)); M.fillRect(x, 0, W - x, H, 0); }
+            }
+            if (M.shk) {
+              const [s, t0, ms] = M.shk, e = performance.now() - t0;
+              if (e >= ms) M.shk = null;
+              else {
+                const a = Math.round(s * (1 - e / ms));
+                if (a > 0) {
+                  const dx = Math.floor(Math.random() * (2 * a + 1)) - a, dy = Math.floor(Math.random() * (2 * a + 1)) - a;
+                  const old = fb.slice(), bg = M.dpal[0];
+                  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+                    const sx = x - dx, sy = y - dy;
+                    fb[y * W + x] = sx >= 0 && sy >= 0 && sx < W && sy < H ? old[sy * W + sx] : bg;
+                  }
+                }
+              }
+            }
+            if (M.fl[1] > 0) { M.fl[1]--; fb.fill(M.fl[0]); }
+          };
         })(),
         // solid tiles, move_and_collide, follow, scene (the same rules as on the Pico)
         solid_at: (name, x, y) => { const m = M.maps.get(name); if (!m) err('unknown map ' + tostring(name)); return M.hitBox(m, x, y, x + 1, y + 1); },
@@ -563,6 +677,9 @@
         mouse_button: (b) => { M.mused = true; return ((M.mnow >> mbi(b)) & 1) === 1; },
         mouse_pressed: (b) => { M.mused = true; const m = 1 << mbi(b); return (M.mnow & m) !== 0 && (M.mprev & m) === 0; },
         mouse_wheel: () => { M.mused = true; return M.mwheel; },
+        // touchscreen: in the preview the mouse / a finger / a pen on the game is the touch
+        touch: () => { M.mused = true; return [Math.floor(M.mx), Math.floor(M.my), (M.mnow & 1) === 1]; },
+        touch_raw: () => (M.mnow & 1) ? [Math.round(M.mx * 4095 / M.W), Math.round(M.my * 4095 / M.H), 500] : [null, null, 0],
         rnd: (n = 1) => {
           if (n instanceof Map) { const k = L_len(n); return k ? n.get(Math.floor(rand() * k) + 1) : undefined; }
           return rand() * n;
@@ -668,6 +785,7 @@
     poll() {
       if (this.lnk.ch && performance.now() - this.lnk.ping > 500) { this.lnk.ping = performance.now(); this.lnk.ch.postMessage(''); }
       if (this.snd.end[0] || this.snd.end[1]) this.sndTick();
+      if (this.tmr.length || this.tw.length || this.fadeGo || this.trn) this.fxTick();
       this.bprev = this.bnow; this.bnow = this.keys;
       this.mprev = this.mnow; this.mnow = this.mkeys | this.mclick; this.mclick = 0;
       this.mwheel = this.macc; this.macc = 0;
@@ -701,16 +819,32 @@
         return [this.noteHz(t), Math.max(1, ms * k), vol];
       });
     }
-    sndOn(ch, hz, vol) {
+    // wave: 0 square, 1 triangle, 2 saw, 3 noise (a band of noise around the note)
+    sndOn(ch, hz, vol, wave = 0) {
       const S = this.snd;
       try {
         if (!S.ctx) S.ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const t = S.ctx.currentTime;
         if (!S.osc[ch]) {
           S.gain[ch] = S.ctx.createGain(); S.gain[ch].gain.value = 0; S.gain[ch].connect(S.ctx.destination);
           S.osc[ch] = S.ctx.createOscillator(); S.osc[ch].type = 'square'; S.osc[ch].connect(S.gain[ch]); S.osc[ch].start();
+          if (!S.noiseBuf) { const b = S.noiseBuf = S.ctx.createBuffer(1, S.ctx.sampleRate, S.ctx.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+          S.ng = S.ng || []; S.nf = S.nf || [];
+          const n = S.ctx.createBufferSource(); n.buffer = S.noiseBuf; n.loop = true;
+          S.nf[ch] = S.ctx.createBiquadFilter(); S.nf[ch].type = 'bandpass'; S.nf[ch].Q.value = 0.7;
+          S.ng[ch] = S.ctx.createGain(); S.ng[ch].gain.value = 0;
+          n.connect(S.nf[ch]); S.nf[ch].connect(S.ng[ch]); S.ng[ch].connect(S.ctx.destination); n.start();
         }
-        if (hz > 0) S.osc[ch].frequency.setValueAtTime(hz, S.ctx.currentTime);
-        S.gain[ch].gain.setValueAtTime(hz > 0 ? Math.max(0, Math.min(100, vol)) / 100 * 0.12 : 0, S.ctx.currentTime);
+        const v = hz > 0 ? Math.max(0, Math.min(100, vol)) / 100 : 0;
+        if (wave === 3) {
+          if (hz > 0) S.nf[ch].frequency.setValueAtTime(hz * 2, t);
+          S.ng[ch].gain.setValueAtTime(v * 0.5, t); S.gain[ch].gain.setValueAtTime(0, t);
+        } else {
+          const ty = wave === 1 ? 'triangle' : wave === 2 ? 'sawtooth' : 'square';
+          if (S.osc[ch].type !== ty) S.osc[ch].type = ty;
+          if (hz > 0) S.osc[ch].frequency.setValueAtTime(hz, t);
+          S.gain[ch].gain.setValueAtTime(v * (wave === 1 ? 0.3 : wave === 2 ? 0.15 : 0.12), t); S.ng[ch].gain.setValueAtTime(0, t);
+        }
       } catch (e) { }
     }
     sndPlay(ch, notes) { const S = this.snd; S.q[ch] = notes; S.i[ch] = 0; S.end[ch] = 0; this.sndOn(ch, 0, 0); this.sndTick(); }
@@ -731,12 +865,12 @@
         }
         const q = S.q[ch];
         if (!S.end[ch] && q && S.i[ch] < q.length) {
-          const [hz, ms, vol] = q[S.i[ch]++];
-          this.sndOn(ch, hz, vol); S.end[ch] = now + ms;
+          const [hz, ms, vol, wave] = q[S.i[ch]++];
+          this.sndOn(ch, hz, vol, wave); S.end[ch] = now + ms;
         }
       }
     }
-    silence() { this.linkClose(); const S = this.snd; S.q = [null, null]; S.end = [0, 0]; if (S.ctx) { try { S.ctx.close(); } catch (e) { } } S.ctx = null; S.osc = [null, null]; S.gain = [null, null]; }
+    silence() { this.linkClose(); const S = this.snd; S.q = [null, null]; S.end = [0, 0]; if (S.ctx) { try { S.ctx.close(); } catch (e) { } } S.ctx = null; S.osc = [null, null]; S.gain = [null, null]; S.noiseBuf = null; S.ng = []; S.nf = []; }
     // called by the editor with the pointer position in game pixels
     mouseMove(x, y) {
       this.mx = Math.max(0, Math.min(this.W - 1, Math.floor(x)));

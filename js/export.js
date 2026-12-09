@@ -53,6 +53,9 @@
       wiring: { spi: 0, sck: 13, mosi: 11, cs: 10, dc: 9, rst: 8, bl: 7 },
       buttons: { left: 2, right: 3, up: 4, down: 5, a: 6, b: 14, x: 15, y: 16 } },
   };
+  // free pins for a pen touchscreen's T_CLK, T_DIN, T_DO, T_CS (not the screen's or the buttons')
+  const TOUCH_PINS = { pico: [18, 19, 20, 21], pico2: [18, 19, 20, 21], esp32: [22, 21, 19, 13], esp32s3: [40, 41, 42, 39], teensy41: [27, 26, 39, 38] };
+  const touchPins = (board) => TOUCH_PINS[board] || TOUCH_PINS.pico;
   const familyOf = (board) => (BOARDS[board] || {}).family || 'rp2';
   const isEsp32 = (board) => familyOf(board) === 'esp32';
   const isTeensy = (board) => familyOf(board) === 'mimxrt';
@@ -94,6 +97,12 @@
       link_rx: hw.link_rx ?? null,
       link_tx: hw.link_tx ?? null,
       link_mode: hw.link_mode === 'wifi' ? 'wifi' : 'wire',
+      tilt_sda: hw.tilt_sda ?? null, tilt_scl: hw.tilt_scl ?? null,
+      joy_x: hw.joy_x ?? null, joy_y: hw.joy_y ?? null, vibrate: hw.vibrate ?? null,
+      touch: hw.touch === 'xpt2046' ? 'xpt2046' : null,
+      touch_clk: hw.touch_clk ?? touchPins(hw.board)[0], touch_din: hw.touch_din ?? touchPins(hw.board)[1], touch_do: hw.touch_do ?? touchPins(hw.board)[2],
+      touch_cs: hw.touch_cs ?? touchPins(hw.board)[3], touch_irq: hw.touch_irq ?? null,
+      touch_cal: [hw.touch_x0 ?? 200, hw.touch_x1 ?? 3900, hw.touch_y0 ?? 200, hw.touch_y1 ?? 3900, hw.touch_swap ? 1 : 0],
       link_group: hw.link_group || null,
       game_w: project.game.w, game_h: project.game.h, scale: project.game.scale || 1, fps: project.game.fps, border: project.game.border,
       palette: project.palette.map(hex565), transparent: project.transparent, sprites: 'sprites.bin',
@@ -126,9 +135,7 @@
   function buildMainPy() {
     return [
       '# main.py - PiLua game launcher (made by PiLua, do not edit).',
-      '# Power up -> the game menu (menu.py) lists every game in /games. The game you click is',
-      '# written to /launch.txt and the Pico restarts straight into it, so it gets all the memory.',
-      '# In a game, hold both mouse buttons (or BOOTSEL) for a moment to come back to the menu.',
+      '# Power up -> the game uploaded last runs straight away (its folder is in /game.txt).',
       'import gc, os',
       '',
       '# the Teensy keeps its files in /flash (and an SD card in /sdcard); the Pico and ESP32 at the top',
@@ -139,65 +146,46 @@
       'except OSError:',
       '    pass',
       '',
-      '',
-      'def _games():                    # the folders of all games: in the flash and on an SD card',
-      '    out = []',
-      "    for root in (_R + '/games', '/sdcard/games', '/sd/games'):",
+      '_pick = None',
+      'try:',
+      "    with open(_R + '/game.txt') as f:",
+      '        _pick = f.read().strip()',
+      "    os.stat(_pick + '/cfg.py')",
+      'except OSError:',
+      '    _pick = None',
+      'if _pick is None:                # (a board from before: the first game in /games)',
+      "    for _root in (_R + '/games', '/sdcard/games', '/sd/games'):",
       '        try:',
-      '            for n in sorted(os.listdir(root)):',
+      '            for _n in sorted(os.listdir(_root)):',
       '                try:',
-      "                    os.stat(root + '/' + n + '/cfg.py')",
-      "                    out.append(root + '/' + n)",
+      "                    os.stat(_root + '/' + _n + '/cfg.py')",
+      "                    _pick = _root + '/' + _n",
+      '                    break',
       '                except OSError:',
       '                    pass',
       '        except OSError:',
       '            pass',
-      '    return out',
-      '',
-      '',
-      'def _cfg(n):',
-      '    d = {}',
-      "    with open(n + '/cfg.py') as f:",
-      '        exec(f.read(), d)',
-      "    return d['CFG']",
-      '',
-      '',
-      '_list = _games()',
-      '_pick = None',
-      'try:',
-      "    with open(_R + '/launch.txt') as f:",
-      '        _pick = f.read().strip()',
-      "    os.remove(_R + '/launch.txt')     # the next power-up shows the menu again",
-      'except OSError:',
-      '    pass',
-      'if _pick not in _list:',
-      '    _pick = None',
-      'if _pick is None and not _list:',
-      "    print('PiLua: no games in /games yet - upload one from PiLua')",
+      '        if _pick:',
+      '            break',
+      'if _pick is None:',
+      "    print('PiLua: no game on this board yet - upload one from PiLua')",
       '    raise SystemExit',
-      'if _pick:',
-      '    _c = _cfg(_pick)',
-      'else:                            # the menu: same screen, half its size, drawn 2x',
-      '    _c = _cfg(_list[0])',
-      "    _c['game_w'], _c['game_h'], _c['scale'], _c['fps'], _c['sprites'] = _c['width'] // 2, _c['height'] // 2, 2, 30, None",
+      '_d = {}',
+      "with open(_pick + '/cfg.py') as f:",
+      '    exec(f.read(), _d)',
+      "_c = _d['CFG']",
+      'del _d',
       'gc.collect()',
       "_n = _c['game_w'] * _c['game_h'] * 2",
       '_bufs = (bytearray(_n), bytearray(_n))',
       'import pge',
-      'if _pick:',
-      "    os.chdir(_pick)              # the game's own files (and its save.json) are in its folder",
+      "os.chdir(_pick)                  # the game's own files (and its save.json) are in its folder",
       'gc.collect()',
       'pge.setup(_c, _bufs)',
       'del _bufs, _c',
       'gc.collect()',
       'try:',
-      '    if _pick:',
-      '        del _list',
-      '        import game',
-      '    else:',
-      '        pge.GAMES = _list',
-      "        pge.LAUNCH = _R + '/launch.txt'",
-      '        import menu',
+      '    import game',
       'except KeyboardInterrupt:',
       '    raise',
       'except Exception as e:          # e.g. out of memory while the game loads: show it and log it',
@@ -365,13 +353,24 @@
     const solid = (project.solid || []).filter(n => idx.has(n)).join(',');
     return { name: 'maps', code: '-- made by PiLua from the map editor\nload_maps({\n' + items.join(',\n') + '\n}' + (solid ? ', "' + solid + '"' : '') + ')\n' };
   }
+  // a sound's steps: its patterns (A, B ...) one after another in its order
+  function songSteps(a) {
+    const PAT = 'ABCDEFGH', pats = Array.isArray(a.pats) && a.pats.length > 1 ? a.pats.map((p, i) => i === (a.pat | 0) ? a.steps : p) : null;
+    if (pats) {
+      const order = String(a.order || '').toUpperCase().split(/[^A-H]+/).filter(Boolean).map(l => PAT.indexOf(l)).filter(i => i >= 0 && i < pats.length);
+      return [].concat(...(order.length ? order : pats.map((_, k) => k)).map(i => pats[i]));
+    }
+    const st = a.steps.slice(); while (st.length > 1 && !st[st.length - 1]) st.pop();   // rests at the end are silent anyway
+    return st;
+  }
   // Sounds from the sound editor, the same way: load_sounds({ {name = "jump", notes = "C5 E5 R G5", ms = 60, vol = 60}, ... })
   function soundsScript(project) {
     const snds = (project.sounds || []).filter(a => a && Array.isArray(a.steps));
     if (!snds.length) return null;
     const items = snds.map(a => {
-      const st = a.steps.slice(); while (st.length > 1 && !st[st.length - 1]) st.pop();   // rests at the end are silent anyway
-      return '  {name = "' + String(a.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", notes = "' + st.map(n => n || 'R').join(' ') + '", ms = ' + (a.ms | 0) + ', vol = ' + (a.vol | 0) + '}';
+      const st = songSteps(a);
+      const wave = ['triangle', 'saw', 'noise'].includes(a.wave) ? ', wave = "' + a.wave + '"' : '';
+      return '  {name = "' + String(a.name).replace(/[^A-Za-z0-9_\-]/g, '_') + '", notes = "' + st.map(n => n || 'R').join(' ') + '", ms = ' + (a.ms | 0) + ', vol = ' + (a.vol | 0) + wave + '}';
     });
     return { name: 'sounds', code: '-- made by PiLua from the sound editor\nload_sounds({\n' + items.join(',\n') + '\n})\n' };
   }
@@ -520,7 +519,6 @@
     const game = buildGameFiles(project);
     const files = [
       { name: 'main.py', data: enc.encode(buildMainPy(project)) },
-      { name: 'menu.py', data: enc.encode(buildMenuPy()) },
       ...buildEngineFiles().map(f => ({ name: f.name, data: enc.encode(f.text) })),
       { name: dir + 'cfg.py', data: enc.encode(buildCfgPy(project)) },
       ...game.map(f => ({ name: dir + f.name, data: f.data || enc.encode(f.text) })),
@@ -716,7 +714,6 @@
             "    with open('/sdcard/main.py', 'w') as _f:",
             "        _f.write(_m + ': the Teensy starts here when a card is in. Start the PiLua launcher in /flash.\\nimport os\\nos.chdir(\\'/flash\\')\\nexec(open(\\'/flash/main.py\\').read())\\n')",
           ].join('\n'));
-          log('SD card found: games on it show up in the menu too.');
         }
         if (dir) {
           await this.exec([
@@ -740,9 +737,10 @@
         if (dir) {
           // a save from the old layout (save.json at the top) moves into the game's folder
           await this.exec("import os\ntry:\n os.stat('" + dir + "save.json')\nexcept OSError:\n try:\n  os.rename('save.json', '" + dir + "save.json')\n except OSError:\n  pass");
-          // start the game that was just uploaded (the menu comes back at the next power-up)
           // launch.txt holds the game's folder (from the top: /games/x, /flash/games/x or /sdcard/games/x)
-          await this.exec("import os\n_d = " + JSON.stringify(dir.replace(/\/$/, '')) + "\nif not _d.startswith('/'):\n _d = os.getcwd().rstrip('/') + '/' + _d\nf = open('launch.txt', 'w')\nf.write(_d)\nf.close()");
+          // game.txt holds the game's folder (from the top: /games/x, /flash/games/x or /sdcard/games/x):
+          // main.py runs that game at every power-up. The old game menu (menu.py) is taken off the board.
+          await this.exec("import os\n_d = " + JSON.stringify(dir.replace(/\/$/, '')) + "\nif not _d.startswith('/'):\n _d = os.getcwd().rstrip('/') + '/' + _d\nf = open('game.txt', 'w')\nf.write(_d)\nf.close()\nfor _n in ('menu.py', 'launch.txt'):\n try:\n  os.remove(_n)\n except OSError:\n  pass");
         }
         log('Upload finished. Restarting the Pico...');
       } finally {
@@ -898,13 +896,22 @@
     requestAnimationFrame(loop);
   }
   requestAnimationFrame(loop);
+  // tilt(): a phone's own tilt (iPhones ask first: the first tap on the game turns it on)
+  function orient(e) { if (e.gamma == null) return; m.devTilt = [Math.max(-1, Math.min(1, e.gamma / 45)), Math.max(-1, Math.min(1, (e.beta - 30) / 45))]; }
+  if (window.DeviceOrientationEvent) {
+    if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+      document.addEventListener('click', function ask() { document.removeEventListener('click', ask); DeviceOrientationEvent.requestPermission().then(function (r) { if (r === 'granted') addEventListener('deviceorientation', orient); }).catch(function () { }); });
+    } else addEventListener('deviceorientation', orient);
+  }
   addEventListener('keydown', function (e) { if (e.code in KEYS) { m.keys |= 1 << KEYS[e.code]; e.preventDefault(); } });
   addEventListener('keyup', function (e) { if (e.code in KEYS) m.keys &= ~(1 << KEYS[e.code]); });
   addEventListener('blur', function () { m.keys = 0; m.mkeys = 0; });
   function mouse(e) { var r = cv.getBoundingClientRect(); m.mouseMove((e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height); }
-  addEventListener('mousemove', mouse);
-  cv.addEventListener('mousedown', function (e) { if (!(e.button in MB)) return; e.preventDefault(); mouse(e); m.mkeys |= MB[e.button]; m.mclick |= MB[e.button]; });
-  addEventListener('mouseup', function (e) { if (e.button in MB) m.mkeys &= ~MB[e.button]; });
+  addEventListener('pointermove', mouse);
+  cv.style.touchAction = 'none';
+  cv.addEventListener('pointerdown', function (e) { if (!(e.button in MB)) return; e.preventDefault(); mouse(e); m.mkeys |= MB[e.button]; m.mclick |= MB[e.button]; });
+  addEventListener('pointerup', function (e) { if (e.button in MB) m.mkeys &= ~MB[e.button]; });
+  addEventListener('pointercancel', function () { m.mkeys &= ~1; });
   cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   // touch buttons (phones and tablets)
   Array.prototype.forEach.call(document.querySelectorAll('[data-b]'), function (b) {
@@ -958,5 +965,5 @@ ${player}
 `;
   }
 
-  global.PicoExport = { webPage, scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode };
+  global.PicoExport = { webPage, songSteps, scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode, touchPins };
 })(typeof window !== 'undefined' ? window : globalThis);

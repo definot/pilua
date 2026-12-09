@@ -363,8 +363,9 @@ def setup(cfg, bufs=None):
     for i in range(16):
         _spal.pixel(i, 0, _pal[i])
     _spal.pixel(cfg.get('transparent', 0), 0, _key)
-    global _tidx
+    global _tidx, _pal0
     _tidx = cfg.get('transparent', 0) & 15
+    _pal0 = list(_pal)
     _tpal = _fb.FrameBuffer(bytearray(4), 2, 1, _fb.RGB565)
     _tpal.pixel(0, 0, _key)
     _glyphs = []
@@ -443,6 +444,8 @@ def setup(cfg, bufs=None):
     _bz_pins[0] = cfg.get('buzzer')    # beep / tune / sfx (and music too, without a second buzzer)
     _bz_pins[1] = cfg.get('buzzer2')   # optional: music on its own buzzer, at the same time as effects
     _link_setup(cfg)
+    _extras_setup(cfg)
+    _touch_setup(cfg, dw, dh)
     # RGB LED pin for neopixel(): GP23 on a YD-RP2040, GPIO48 on most ESP32-S3 boards
     # (a plain ESP32 has none, and GPIO23 is its screen's MOSI there)
     _mobj['np_pin'] = cfg.get('neopixel', (48 if 'S3' in getattr(_sys.implementation, '_machine', '') else None) if _ESP else None if _MX else 23)
@@ -505,7 +508,11 @@ def _poll():
         b |= 256
     if _ukeys is not None:
         b |= _ukeys()   # USB keyboard on the Teensy's host port: arrows, Z X A S, Space
+    if _joy is not None:
+        b |= _joy_bits()  # the analog stick presses the arrow buttons too
     _bnow = b
+    if _vib_end and _time.ticks_diff(_time.ticks_ms(), _vib_end) >= 0:
+        vibrate(0)
     if _snd_end[0] or _snd_end[1]:
         _sound_tick()
     if _lk is not None:
@@ -514,6 +521,8 @@ def _poll():
         _mpoll_usb()
     elif _muart is not None:
         _mpoll()
+    if _tch is not None:
+        _tpoll()
 
 _want_bootsel = False    # only read BOOTSEL (about 0.1 ms) once the game has asked for it
 
@@ -696,6 +705,238 @@ def camera(x=0, y=0):
     _cy = _f(y)
     if _pcam is not None:
         _pcam(_cx, _cy)
+
+# ---------------------------------------------------------------- palette swaps and fades
+# pal(8, 12) draws colour 8 as colour 12 from now on (sprites too); pal() puts every colour back.
+# fade(1) makes everything black, fade(0) normal, fade(1, 0.5) gets there in half a second.
+_pal0 = None
+_pmap = list(range(16))
+_fadev = 0.0
+_fade_go = None          # [from, to, start ms, ms]
+_fadec = 0
+
+def _pal_apply():
+    if _pal0 is None:
+        return
+    k = _fadev
+    t = _sw(_pal0[_fadec & 15])
+    tr, tg, tb = (t >> 11) & 31, (t >> 5) & 63, t & 31
+    for i in range(16):
+        c = _sw(_pal0[_pmap[i] & 15])
+        if k > 0:
+            r, g, b = (c >> 11) & 31, (c >> 5) & 63, c & 31
+            c = (int(r + (tr - r) * k) << 11) | (int(g + (tg - g) * k) << 5) | int(b + (tb - b) * k)
+        v = _sw(c)
+        if v == _key:
+            v ^= 1
+        _pal[i] = v
+    for i in range(16):
+        _spal.pixel(i, 0, _pal[i])
+    _spal.pixel(_tidx, 0, _key)
+    if _pf is not None and hasattr(_pf, 'draw_setup'):
+        _pf.draw_setup(_buf, _W, _H, _pal)
+
+def pal(a=None, b=None):
+    if a is None:
+        for i in range(16):
+            _pmap[i] = i
+    else:
+        _pmap[int(a) & 15] = int(a if b is None else b) & 15
+    _pal_apply()
+
+def fade(v=1, sec=0, c=0):
+    global _fadev, _fade_go, _fadec
+    _fadec = int(c) & 15
+    v = max(0.0, min(1.0, float(v)))
+    if sec and sec > 0:
+        _fade_go = [_fadev, v, _time.ticks_ms(), int(sec * 1000)]
+    else:
+        _fade_go = None
+        _fadev = v
+        _pal_apply()
+
+# ---------------------------------------------------------------- timers and tweens
+# after(2, fn) calls fn once 2 seconds from now, every(0.5, fn) calls it every half second;
+# both give a number for cancel(n). tween(player, "x", 100, 0.5, "bounce") glides player.x to 100.
+_tmr = []
+_tmr_n = 0
+_tw = []
+
+def _timer(s, fn, rep):
+    global _tmr_n
+    _tmr_n += 1
+    ms = max(1, int(float(s) * 1000))
+    _tmr.append([_tmr_n, _time.ticks_add(_time.ticks_ms(), ms), ms if rep else 0, fn])
+    return _tmr_n
+
+def after(s, fn):
+    return _timer(s, fn, False)
+
+def every(s, fn):
+    return _timer(s, fn, True)
+
+def cancel(n=None):
+    if n is None:
+        del _tmr[:]
+        return
+    for t in _tmr:
+        if t[0] == n:
+            _tmr.remove(t)
+            return
+
+def _ease(e, p):
+    if e == 'linear':
+        return p
+    if e == 'in':
+        return p * p
+    if e == 'inout':
+        return 2 * p * p if p < 0.5 else 1 - 2 * (1 - p) * (1 - p)
+    if e == 'back':
+        q = p - 1
+        return 1 + 2.70158 * q * q * q + 1.70158 * q * q
+    if e == 'elastic':
+        if p <= 0 or p >= 1:
+            return p
+        return 2 ** (-10 * p) * _math.sin((p * 10 - 0.75) * 2.0944) + 1
+    if e == 'bounce':
+        if p < 1 / 2.75:
+            return 7.5625 * p * p
+        if p < 2 / 2.75:
+            p -= 1.5 / 2.75
+            return 7.5625 * p * p + 0.75
+        if p < 2.5 / 2.75:
+            p -= 2.25 / 2.75
+            return 7.5625 * p * p + 0.9375
+        p -= 2.625 / 2.75
+        return 7.5625 * p * p + 0.984375
+    return 1 - (1 - p) * (1 - p)        # 'out' (the default): fast, then slows down
+
+def tween(t, k, to, sec=0.5, ease='out', done=None):
+    for w in _tw:
+        if w[0] is t and w[1] == k:
+            _tw.remove(w)
+            break
+    a = t.get(k)
+    a = a if a.__class__ in (int, float) else 0
+    _tw.append([t, k, a, to, _time.ticks_ms(), max(1, int(float(sec) * 1000)), ease or 'out', done])
+
+def tweening(t=None, k=None):
+    for w in _tw:
+        if (t is None or w[0] is t) and (k is None or w[1] == k):
+            return True
+    return False
+
+def _tick_timers():
+    global _fadev, _fade_go
+    now = _time.ticks_ms()
+    if _tmr:
+        for t in list(_tmr):
+            if _time.ticks_diff(now, t[1]) >= 0 and t in _tmr:
+                if t[2]:
+                    t[1] = _time.ticks_add(t[1], t[2])
+                    if _time.ticks_diff(now, t[1]) >= 0:
+                        t[1] = _time.ticks_add(now, t[2])
+                else:
+                    _tmr.remove(t)
+                t[3]()
+    if _tw:
+        for w in list(_tw):
+            p = min(1.0, _time.ticks_diff(now, w[4]) / w[5])
+            w[0][w[1]] = w[2] + (w[3] - w[2]) * _ease(w[6], p)
+            if p >= 1:
+                if w in _tw:
+                    _tw.remove(w)
+                w[0][w[1]] = w[3]
+                if w[7]:
+                    w[7]()
+    if _fade_go is not None:
+        a, b, t0, ms = _fade_go
+        p = min(1.0, _time.ticks_diff(now, t0) / ms)
+        _fadev = a + (b - a) * p
+        if p >= 1:
+            _fade_go = None
+        _pal_apply()
+    if _trn is not None:
+        _trn_tick(now)
+
+# ---------------------------------------------------------------- screen effects
+# shake(3, 0.4): the screen shakes for 0.4 s. flash(7): one white frame.
+# transition("wipe", 0.6, "level2"): closes, switches to scene level2 halfway, opens again
+# (kinds: "fade", "wipe", "bars"; instead of a scene name you can give a function).
+_shk = None              # [strength, start ms, ms]
+_fl = [0, 0]             # colour, frames left
+_trn = None              # [kind, start ms, ms, then, switched]
+
+def shake(s=2, sec=0.3):
+    global _shk
+    _shk = [float(s), _time.ticks_ms(), max(1, int(float(sec) * 1000))]
+
+def flash(c=7, frames=1):
+    _fl[0] = int(c) & 15
+    _fl[1] = max(1, int(frames))
+
+def transition(kind='fade', sec=0.6, then=None):
+    global _trn
+    _trn = [str(kind), _time.ticks_ms(), max(2, int(float(sec) * 1000)), then, False]
+
+def _trn_tick(now):
+    global _trn, _fadev
+    p = _time.ticks_diff(now, _trn[1]) / _trn[2]
+    if p >= 0.5 and not _trn[4]:
+        _trn[4] = True
+        th = _trn[3]
+        if th is not None and th is not False:
+            if callable(th):
+                th()
+            else:
+                scene(th)
+    if _trn[0] == 'fade':
+        _fadev = min(1.0, max(0.0, 1 - abs(1 - 2 * p)))
+        _pal_apply()
+    if p >= 1:
+        if _trn[0] == 'fade':
+            _fadev = 0.0
+            _pal_apply()
+        _trn = None
+
+def _fx_post():
+    global _shk
+    if _trn is not None and _trn[0] != 'fade':
+        p = min(1.0, _time.ticks_diff(_time.ticks_ms(), _trn[1]) / _trn[2])
+        k = 1 - abs(1 - 2 * p)              # 0 -> 1 (covered) -> 0
+        c = _pal0[0] if _pal0 else 0
+        if _trn[0] == 'bars':
+            bh = (_H + 7) // 8
+            for i in range(8):
+                _fbuf.fill_rect(0, i * bh, _W, int(bh * k + 0.99), c)
+        elif p < 0.5:
+            _fbuf.fill_rect(0, 0, int(_W * k + 0.99), _H, c)
+        else:
+            x = int(_W * (1 - k))
+            _fbuf.fill_rect(x, 0, _W - x, _H, c)
+    if _shk is not None:
+        s, t0, ms = _shk
+        e = _time.ticks_diff(_time.ticks_ms(), t0)
+        if e >= ms:
+            _shk = None
+        else:
+            a = int(s * (1 - e / ms) + 0.5)
+            if a > 0:
+                dx = _rnd.randint(-a, a)
+                dy = _rnd.randint(-a, a)
+                _fbuf.scroll(dx, dy)
+                c = _pal[0]
+                if dx > 0:
+                    _fbuf.fill_rect(0, 0, dx, _H, c)
+                elif dx < 0:
+                    _fbuf.fill_rect(_W + dx, 0, -dx, _H, c)
+                if dy > 0:
+                    _fbuf.fill_rect(0, 0, _W, dy, c)
+                elif dy < 0:
+                    _fbuf.fill_rect(0, _H + dy, _W, -dy, c)
+    if _fl[1] > 0:
+        _fl[1] -= 1
+        _fbuf.fill(_pal0[_fl[0]] if _pal0 else 0)
 
 def pset(x, y, c=7):
     _fbuf.pixel(_f(x) - _cx, _f(y) - _cy, _pal[int(c) & 15])
@@ -925,6 +1166,7 @@ _snd_end = [0, 0]               # ticks when the current note ends (0 = channel 
 _snd_now = [None, None]         # (hz, vol) sounding now
 _mus_loop = False
 _snds = {}                      # sounds from the sound editor: name -> notes
+_snd_noise = [False]            # a noise note is playing: change its pitch every tick
 _NOTE = {'C': 0, 'D': 2, 'E': 4, 'F': 5, 'G': 7, 'A': 9, 'B': 11}
 
 def _note_hz(n):
@@ -951,7 +1193,9 @@ def _notes(s, ms, vol):
         out.append((_note_hz(t), max(1, int(ms * k)), vol))
     return out
 
-def _pwm(i, hz, vol):
+_WDUTY = (327, 110, 190, 327)   # square, triangle, saw, noise: a buzzer can only change the pulse width
+
+def _pwm(i, hz, vol, wave=0):
     p = _bz_pins[i]
     if p is None:
         return
@@ -960,8 +1204,10 @@ def _pwm(i, hz, vol):
     if hz <= 0 or vol <= 0:
         _bz[i].duty_u16(0)
         return
+    if wave == 3:                   # noise: a new random pitch near the note every time the sound ticks
+        hz = hz * (0.4 + _rnd.random() * 1.6)
     _bz[i].freq(max(20, int(hz)))
-    _bz[i].duty_u16(int(max(0, min(100, vol)) * 327))
+    _bz[i].duty_u16(int(max(0, min(100, vol)) * _WDUTY[wave & 3]))
 
 def _snd_apply():
     global _bz_told
@@ -973,6 +1219,7 @@ def _snd_apply():
     fx, mu = _snd_now
     if fx and fx[0] <= 0:
         fx = None                   # a rest in an effect: the music shows through
+    _snd_noise[0] = (fx is not None and fx[2] == 3) or (mu is not None and mu[2] == 3)
     if _bz_pins[1] is not None:
         _pwm(0, *(fx or (0, 0)))
         _pwm(1, *(mu or (0, 0)))
@@ -1001,12 +1248,12 @@ def _sound_tick(force=False):
                 changed = True
         q = _snd_q[ch]
         if not _snd_end[ch] and q and _snd_i[ch] < len(q):
-            hz, ms, vol = q[_snd_i[ch]]
+            n = q[_snd_i[ch]]
             _snd_i[ch] += 1
-            _snd_now[ch] = (hz, vol)
-            _snd_end[ch] = _time.ticks_add(now, ms)
+            _snd_now[ch] = (n[0], n[2], n[3] if len(n) > 3 else 0)
+            _snd_end[ch] = _time.ticks_add(now, n[1])
             changed = True
-    if changed:
+    if changed or _snd_noise[0]:
         _snd_apply()
 
 def beep(note=None, ms=150, vol=50):
@@ -1024,7 +1271,8 @@ def load_sounds(lst):
         s = lst.get(i)
         if s is None:
             break
-        _snds[s.get('name')] = _notes(s.get('notes'), s.get('ms') or 120, s.get('vol') or 50)
+        wv = {'triangle': 1, 'saw': 2, 'noise': 3}.get(s.get('wave'), 0)
+        _snds[s.get('name')] = [(n[0], n[1], n[2], wv) for n in _notes(s.get('notes'), s.get('ms') or 120, s.get('vol') or 50)]
         i += 1
 
 def _sound(name):
@@ -1045,6 +1293,182 @@ def sound_playing(ch=None):
     if ch == 'music':
         return _snd_end[1] != 0
     return _snd_end[0] != 0
+
+# ---------------------------------------------------------------- tilt sensor, joystick, vibration
+# tilt(): an MPU6050 on two pins (SDA, SCL) gives x, y from -1 to 1 (how far the board leans).
+# joystick(): an analog stick on two ADC pins gives x, y from -1 to 1; pushing it also presses the arrows.
+# vibrate(ms, [strength]): a little vibration motor (through a transistor) on one pin.
+_imu = None
+_tilt_v = (0.0, 0.0)
+_tilt_t = -1
+_joy = None
+_vib = None
+_vib_end = 0
+
+# ---------------------------------------------------------------- touchscreen (pen)
+# A resistive touchscreen with an XPT2046 chip (the ILI9341 / ST7796 screens with a pen have
+# one: the T_CLK, T_CS, T_DIN, T_DO, T_IRQ pins). It is wired to its own pins (read in software),
+# so it never gets in the way of the screen. Touching works as the mouse: the pen moves the
+# mouse and pressing is the left button, so mouse games work as they are. touch() gives x, y, down.
+_tch = None
+_tcal = (200, 3900, 200, 3900, 0)   # raw x at the left / right, raw y at the top / bottom, swap
+_tdown = False
+_tx = 0
+_ty = 0
+_tb = bytearray(3)
+_tsize = (1, 1)
+_tz = 120                           # how hard the pen has to press (pressure, raw)
+
+def _touch_setup(cfg, dw, dh):
+    global _tch, _tcal, _tsize
+    if cfg.get('touch') != 'xpt2046':
+        return
+    try:
+        from machine import SoftSPI
+        spi = SoftSPI(baudrate=1000000, polarity=0, phase=0, sck=_Pin(_pn(cfg['touch_clk'])),
+                      mosi=_Pin(_pn(cfg['touch_din'])), miso=_Pin(_pn(cfg['touch_do'])))
+        cs = _Pin(_pn(cfg['touch_cs']), _Pin.OUT, value=1)
+        irq = cfg.get('touch_irq')
+        irq = _Pin(_pn(irq), _Pin.IN, _Pin.PULL_UP) if irq is not None else None
+        c = cfg.get('touch_cal') or (200, 3900, 200, 3900, 0)
+        _tcal = (c[0], c[1], c[2], c[3], 1 if len(c) > 4 and c[4] else 0)
+        _tsize = (dw, dh)
+        _tch = (spi, cs, irq)
+    except Exception as e:
+        print('touch:', e)
+
+def _txfer(cmd):
+    spi, cs, _ = _tch
+    b = _tb
+    b[0] = cmd
+    b[1] = 0
+    b[2] = 0
+    cs(0)
+    spi.write_readinto(b, b)
+    cs(1)
+    return ((b[1] << 8) | b[2]) >> 3       # 12 bits
+
+def touch_raw():
+    # the touch chip's own numbers (0 - 4095) where the pen is, and its pressure; nil, nil, 0 if
+    # nothing touches it. Print them at the corners to fill in the calibration in Hardware.
+    if _tch is None:
+        return None, None, 0
+    irq = _tch[2]
+    if irq is not None and irq.value():
+        return None, None, 0
+    z = _txfer(0xB1)                        # pressure (Z1): about 0 when nothing touches it
+    if z < _tz:
+        return None, None, 0
+    xs = sorted((_txfer(0xD1), _txfer(0xD1), _txfer(0xD1)))
+    ys = sorted((_txfer(0x91), _txfer(0x91), _txfer(0x91)))
+    _txfer(0x90)                            # power down again (keeps T_IRQ working)
+    return xs[1], ys[1], z
+
+def _tpoll():
+    global _mx, _my, _mnow, _mprev, _tdown, _tx, _ty
+    if _muart is None and _musb is None:
+        _mprev = _mnow
+        _mnow = 0
+    rx, ry, _ = touch_raw()
+    if rx is None:
+        _tdown = False
+        return
+    x0, x1, y0, y1, sw = _tcal
+    if sw:
+        rx, ry = ry, rx
+    dw, dh = _tsize
+    px = (rx - x0) * dw / (x1 - x0 or 1)      # screen pixels (works the other way round too: x0 > x1)
+    py = (ry - y0) * dh / (y1 - y0 or 1)
+    _tx = _mx = min(max((px - _ox) / _scale, 0), _W - 1)
+    _ty = _my = min(max((py - _oy) / _scale, 0), _H - 1)
+    _tdown = True
+    _mnow |= 1                                # pressing = the left mouse button
+
+def touch():
+    # where the pen (or finger) is: x, y, down. x and y stay where it was last when it is lifted.
+    return int(_tx), int(_ty), _tdown
+
+def _extras_setup(cfg):
+    global _imu, _joy, _vib
+    sda, scl = cfg.get('tilt_sda'), cfg.get('tilt_scl')
+    if sda is not None and scl is not None:
+        try:
+            from machine import SoftI2C
+            i2c = SoftI2C(scl=_Pin(_pn(scl)), sda=_Pin(_pn(sda)), freq=400000)
+            i2c.writeto_mem(0x68, 0x6B, bytes([0]))      # wake the MPU6050 up
+            _imu = i2c
+        except Exception as e:
+            print('tilt: no MPU6050 found on SDA %s / SCL %s (%s)' % (sda, scl, e))
+    jx, jy = cfg.get('joy_x'), cfg.get('joy_y')
+    if jx is not None or jy is not None:
+        try:
+            _joy = [_adc(jx), _adc(jy)]
+        except Exception as e:
+            print('joystick:', e)
+    vp = cfg.get('vibrate')
+    if vp is not None:
+        try:
+            _vib = _PWM(_Pin(_pn(vp)))
+            _vib.freq(1000)
+            _vib.duty_u16(0)
+        except Exception as e:
+            print('vibrate:', e)
+
+def _adc(p):
+    if p is None:
+        return None
+    if _ESP:
+        a = _ADC(_Pin(p))
+        try:
+            a.atten(_ADC.ATTN_11DB)                     # the whole 0 - 3.3 V range
+        except Exception:
+            pass
+        return a
+    return _ADC(_Pin(_pn(p)))
+
+def tilt():
+    global _tilt_v, _tilt_t
+    if _imu is None:
+        return 0, 0
+    now = _time.ticks_ms()
+    if now != _tilt_t:
+        _tilt_t = now
+        try:
+            d = _imu.readfrom_mem(0x68, 0x3B, 4)
+            ax = (d[0] << 8 | d[1])
+            ay = (d[2] << 8 | d[3])
+            ax = ax - 65536 if ax > 32767 else ax
+            ay = ay - 65536 if ay > 32767 else ay
+            _tilt_v = (max(-1.0, min(1.0, -ay / 16384)), max(-1.0, min(1.0, ax / 16384)))
+        except OSError:
+            pass
+    return _tilt_v
+
+def _joy_read(a):
+    if a is None:
+        return 0.0
+    v = a.read_u16() / 32767.5 - 1
+    return 0.0 if -0.15 < v < 0.15 else max(-1.0, min(1.0, v))
+
+def joystick():
+    if _joy is None:
+        return 0, 0
+    return _joy_read(_joy[0]), _joy_read(_joy[1])
+
+def _joy_bits():
+    x, y = joystick()
+    return (1 if x < -0.5 else 0) | (2 if x > 0.5 else 0) | (4 if y < -0.5 else 0) | (8 if y > 0.5 else 0)
+
+def vibrate(ms=100, strength=100):
+    global _vib_end
+    if _vib is None:
+        return
+    if ms is None or ms is False or ms <= 0 or strength <= 0:
+        _vib.duty_u16(0)
+        _vib_end = 0
+        return
+    _vib.duty_u16(int(max(0, min(100, strength)) * 655))
+    _vib_end = _time.ticks_add(_time.ticks_ms(), int(ms)) or 1
 
 # ---------------------------------------------------------------- two-player link
 # Two boards wired TX -> RX, RX <- TX, GND - GND. link_send(value) sends a number, string, true/false or
@@ -2345,11 +2769,11 @@ def _crash(e):
             print_(msg[:n], 2, y, 7)
             msg = msg[n:]
             y += 6
-        print_('CLICK = BACK TO THE MENU', 2, _H - 7, 10)
+        print_('CLICK = START AGAIN', 2, _H - 7, 10)
         _show()
     except Exception:
         pass
-    # wait for a click (or BOOTSEL), then restart into the game menu
+    # wait for a click (or BOOTSEL), then start the game again
     try:
         held = True
         while True:
@@ -2359,7 +2783,7 @@ def _crash(e):
             _poll()
             down = (_mnow & 7) != 0 or (_bootsel is not None and _bootsel())
             if down and not held:
-                _to_menu()
+                _restart()
                 return
             held = down
     except KeyboardInterrupt:
@@ -2368,18 +2792,10 @@ def _crash(e):
     except Exception:
         pass
 
-# ---------------------------------------------------------------- game menu
-# With the PiLua game menu on the Pico (menu.py + /games), holding both mouse buttons
-# (or the BOOTSEL button) for a moment goes back to the menu.
-def _to_menu():
-    import os
-    try:
-        os.stat('/menu.py')
-    except OSError:
-        return                     # no game menu on this Pico
+# ---------------------------------------------------------------- restart
+def _restart():
     try:
         cls(0)
-        print_('MENU', _W // 2 - 16, _H // 2 - 5, 7, 2)
         _show()
         if _pwait:
             _pwait()
@@ -2387,10 +2803,10 @@ def _to_menu():
     except Exception:
         pass
     import machine
-    machine.reset()                # main.py shows the menu again after the restart
+    machine.reset()                # main.py starts the game again after the restart
 
 # ---------------------------------------------------------------- watchdog
-# On a Pico with the game menu, a hardware watchdog restarts the board (back to the menu) if a
+# On a Pico (RP2040 / RP2350) a hardware watchdog restarts the board (and so the game) if a
 # game ever stops responding for 8 seconds - so a stuck game can never freeze the Pico for good.
 # Stopping a game from a computer (Ctrl-C: PiLua, Thonny, the tools) switches it off again.
 _wdt = None
@@ -2398,8 +2814,10 @@ _wdt = None
 def _wdt_start():
     global _wdt
     try:
+        if _ESP or _MX:
+            return                 # (only the Pico's watchdog can be switched off again)
         import os
-        os.stat('/menu.py')
+        os.stat('/game.txt')
         from machine import WDT
         _wdt = WDT(timeout=8000)
     except Exception:
@@ -2423,22 +2841,12 @@ def run(g):
         n = 0
         cur = None
         oom = 0
-        hold = 0                   # how long the "back to the menu" buttons have been held (ms)
         _wdt_start()
         wdt = _wdt
         while True:
             t = _time.ticks_ms()
             if wdt is not None:
                 wdt.feed()
-            if _mnow & 3 == 3:
-                hold += frame
-            elif n % 8 == 0:       # BOOTSEL is only looked at every 8th frame (reading it is slow)
-                if not _want_bootsel and _bootsel is not None and _bootsel():
-                    hold += frame * 8
-                else:
-                    hold = 0
-            if hold > 1200:
-                _to_menu()
             try:
                 _poll()
                 if _scene != cur:
@@ -2455,11 +2863,13 @@ def run(g):
                         f = g.get(cur + '_init')
                         if f:
                             f()
+                _tick_timers()
                 if upd:
                     upd()
                 if drw:
                     drw()
                 _pend()
+                _fx_post()
                 _show()
                 oom = 0
             except MemoryError:

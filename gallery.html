@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
-<link rel="stylesheet" href="css/gallery.css?v=81">
+<link rel="stylesheet" href="css/gallery.css?v=83">
 </head>
 <body>
 <header class="gtop">
@@ -16,10 +16,15 @@
   <h1>Game gallery</h1>
   <div class="gspacer"></div>
   <button id="addGame" class="gbtn primary">+ Add your game</button>
+  <a class="gbtn" href="dictionary.html">Dictionary</a>
   <a class="gbtn" href="./">Open the editor</a>
 </header>
 <main>
   <p class="gintro">Games made with PiLua. <b>Play</b> them right here, or <b>Open in PiLua</b> to see how they work and change them. Opening one never touches your own project: it's kept as a backup.</p>
+  <div class="gbar">
+    <input id="gFind" type="search" placeholder="Find a game..." spellcheck="false">
+    <label>Sort <select id="gSort"><option value="">Featured</option><option value="new">Newest</option><option value="liked">Most liked</option><option value="played">Played most (by you)</option><option value="az">A - Z</option></select></label>
+  </div>
   <div id="grid" class="ggrid"><p class="gmuted">Loading games...</p></div>
 </main>
 
@@ -49,14 +54,14 @@
   </form>
 </div>
 
-<script src="js/font.js?v=81"></script>
-<script src="js/lua_parser.js?v=81"></script>
-<script src="js/transpiler.js?v=81"></script>
-<script src="js/runtime_js.js?v=81"></script>
-<script src="js/sample.js?v=81"></script>
-<script src="js/runtime_py.js?v=81"></script>
-<script src="js/export.js?v=81"></script>
-<script src="js/multiplayer.js?v=81"></script>
-<script src="js/gallery.js?v=81"></script>
+<script src="js/font.js?v=83"></script>
+<script src="js/lua_parser.js?v=83"></script>
+<script src="js/transpiler.js?v=83"></script>
+<script src="js/runtime_js.js?v=83"></script>
+<script src="js/sample.js?v=83"></script>
+<script src="js/runtime_py.js?v=83"></script>
+<script src="js/export.js?v=83"></script>
+<script src="js/multiplayer.js?v=83"></script>
+<script src="js/gallery.js?v=83"></script>
 </body>
 </html>
