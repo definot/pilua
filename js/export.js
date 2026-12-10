@@ -125,17 +125,14 @@
     return cfg;
   }
 
-  // ---------- the game menu ----------
-  // Every game lives in its own folder on the Pico: /games/<name>/ (cfg.py, game*.py, sprites.bin,
-  // and its own save.json). main.py is a launcher: at power-up it shows menu.py, a list of all the
-  // games; the one you click is written to /launch.txt and the Pico restarts straight into it, so the
-  // game gets ALL the memory. In a game, hold both mouse buttons (or BOOTSEL) to come back.
+  // ---------- what goes on the board ----------
+  // One game at a time, right next to main.py: cfg.py, game*.py, sprites.bin (maps.bin, save.json).
   function gameSlug(project) {
     const s = String(project.name || 'game').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24);
     return s || 'game';
   }
 
-  // games/<name>/cfg.py: the screen / mouse / game settings and the title shown in the menu
+  // cfg.py: the screen / mouse / game settings and the title shown in the menu
   function buildCfgPy(project) {
     return [
       '# settings for this game (made by PiLua, do not edit). Read by main.py.',
@@ -149,61 +146,34 @@
   // FIRST (while the memory is still in one piece), and only then reads in the engine and the game.
   function buildMainPy() {
     return [
-      '# main.py - PiLua game launcher (made by PiLua, do not edit).',
-      '# Power up -> the game uploaded last runs straight away (its folder is in /game.txt).',
+      '# main.py - runs the PiLua game on this board (made by PiLua, do not edit).',
+      '# The game (cfg.py, game*.py, sprites.bin) is right next to this file.',
       'import gc, os, sys',
       '',
-      '# a game folder counts only when both its settings and its code are there',
-      'def _ok(d):',
+      '# a Teensy 4.1 can keep the game on its SD card instead',
+      "_d = ''",
+      'try:',
+      "    os.stat('cfg.py')",
+      'except OSError:',
+      "    _d = '/sdcard/'",
+      'for _n in ("cfg.py", "game.py"):',
       '    try:',
-      "        os.stat(d + '/cfg.py')",
-      "        os.stat(d + '/game.py')",
-      '        return True',
+      '        os.stat(_d + _n)',
       '    except OSError:',
-      '        return False',
-      '',
-      '# the Teensy keeps its files in /flash (and an SD card in /sdcard); the Pico and ESP32 at the top',
-      "_R = ''",
-      'try:',
-      "    os.stat('/flash')",
-      "    _R = '/flash'",
-      'except OSError:',
-      '    pass',
-      '',
-      '_pick = None',
-      'try:',
-      "    with open(_R + '/game.txt') as f:",
-      '        _pick = f.read().strip()',
-      'except OSError:',
-      '    pass',
-      'if _pick and not _ok(_pick):',
-      "    print('PiLua: ' + _pick + ' is not a whole game (game.py or cfg.py is missing) - looking for another')",
-      '    _pick = None',
-      'if _pick is None:                # (a board from before: the first game in /games)',
-      "    for _root in (_R + '/games', '/sdcard/games', '/sd/games'):",
-      '        try:',
-      '            for _n in sorted(os.listdir(_root)):',
-      "                if _ok(_root + '/' + _n):",
-      "                    _pick = _root + '/' + _n",
-      '                    break',
-      '        except OSError:',
-      '            pass',
-      '        if _pick:',
-      '            break',
-      'if _pick is None:',
-      "    print('PiLua: no whole game on this board - upload one from PiLua')",
-      '    raise SystemExit',
-      '_d = {}',
-      "with open(_pick + '/cfg.py') as f:",
-      '    exec(f.read(), _d)',
-      "_c = _d['CFG']",
-      'del _d',
+      "        print('PiLua: ' + _n + ' is missing - upload the game from PiLua (again)')",
+      '        raise SystemExit',
+      '_g = {}',
+      "with open(_d + 'cfg.py') as f:",
+      '    exec(f.read(), _g)',
+      "_c = _g['CFG']",
+      'del _g',
       'gc.collect()',
       "_n = _c['game_w'] * _c['game_h'] * 2",
       '_bufs = (bytearray(_n), bytearray(_n))',
       'import pge',
-      "os.chdir(_pick)                  # the game's own files (and its save.json) are in its folder",
-      "sys.path.insert(0, _pick)        # and import game from there, however the board treats ''",
+      'if _d:',
+      "    os.chdir('/sdcard')           # its save.json and maps.bin are there too",
+      "sys.path.insert(0, os.getcwd())   # import game from the game's own place, whatever the board does with ''",
       'gc.collect()',
       'pge.setup(_c, _bufs)',
       'del _bufs, _c',
@@ -539,12 +509,12 @@
     return parts;
   }
 
-  // what goes onto the Pico: the launcher, menu and engine at the top, the game in /games/<name>/
+  // what goes onto the Pico: main.py, the engine and the game, all at the top
   function buildFiles(project) {
     const enc = new TextEncoder();
     // a Teensy 4.1 can keep the game (and its saves) on the card in its SD slot
     const onSd = isTeensy(project.hardware.board) && project.hardware.sd;
-    const dir = (onSd ? '/sdcard/games/' : 'games/') + gameSlug(project) + '/';
+    const dir = onSd ? '/sdcard/' : '';
     const game = buildGameFiles(project);
     const files = [
       { name: 'main.py', data: enc.encode(buildMainPy(project)) },
@@ -554,6 +524,7 @@
       { name: dir + 'sprites.bin', data: buildSpritesBin(project) },
     ];
     files.lineMap = game.lineMap;
+    files.slug = gameSlug(project);     // (to move its save out of an old games folder)
     return files;
   }
 
@@ -780,7 +751,8 @@
         const [maj, min] = ver.split(' ').map(Number);
         if (maj === 1 && min < 20) log('WARNING: MicroPython 1.20+ is required (framebuf.ellipse / blit palette). Please update the firmware.');
         // tidy up: files of the old one-game layout at the top, and old parts of this game
-        const dir = (files.find(f => f.name.endsWith('/cfg.py')) || { name: '' }).name.replace(/cfg\.py$/, '');
+        const cfgF = files.find(f => f.name === 'cfg.py' || f.name.endsWith('/cfg.py'));
+        const dir = cfgF ? cfgF.name.replace(/cfg\.py$/, '') : '';
         // a Teensy 4.1 with a card in its SD slot: MicroPython starts from the card, so a little main.py there
         // hands over to the launcher in /flash (only if the card has no main.py of its own)
         const sd = (await this.exec("import os\ntry:\n os.stat('/sdcard')\n print('SD')\nexcept OSError:\n pass")).includes('SD');
@@ -798,32 +770,49 @@
             "        _f.write(_m + ': the Teensy starts here when a card is in. Start the PiLua launcher in /flash.\\nimport os\\nos.chdir(\\'/flash\\')\\nexec(open(\\'/flash/main.py\\').read())\\n')",
           ].join('\n'));
         }
-        if (dir) {
-          await this.exec([
-            'import os',
-            "_g = " + JSON.stringify(dir.replace(/\/$/, '')),
-            'for _n in os.listdir():',
-            "    if (_n.startswith('game') and _n.endswith('.py')) or _n == 'sprites.bin':",
-            '        os.remove(_n)',
-            'try:',
-            '    for _n in os.listdir(_g):',
-            "        if _n.startswith('game'):",
-            "            os.remove(_g + '/' + _n)",
-            'except OSError:',
-            '    pass',
-          ].join('\n'));
-        }
+        // a clean board first: everything goes except saved data (*.json: high scores, save slots,
+        // the touch calibration) and boot.py. This game's save comes out of an old games folder first.
+        log('Clearing the board (saves are kept)...');
+        await this.exec([
+          'import os',
+          'def _rm(p):',
+          '    try:',
+          '        st = os.stat(p)',
+          '    except OSError:',
+          '        return',
+          '    if st[0] & 0x4000:',
+          '        for n in os.listdir(p):',
+          "            _rm(p + '/' + n)",
+          '        try:',
+          '            os.rmdir(p)',
+          '        except OSError:',
+          '            pass',
+          "    elif not (p.endswith('.json') or p.endswith('/boot.py') or p == 'boot.py'):",
+          '        os.remove(p)',
+          "_s = 'games/' + " + JSON.stringify(files.slug || 'game') + " + '/save.json'",
+          'try:',
+          "    os.stat('save.json')",
+          'except OSError:',
+          '    try:',
+          "        os.rename(_s, 'save.json')",
+          '    except OSError:',
+          '        pass',
+          "_cwd = os.getcwd().rstrip('/')",
+          'for _n in os.listdir():',
+          "    if _n in ('sd', 'sdcard', 'flash', 'boot.py') or (_cwd + '/' + _n) in ('/sd', '/sdcard', '/flash'):",
+          '        continue                 # (a memory card or the other drive: never wiped)',
+          '    _rm(_n)',
+          '# a game kept on a Teensy\'s SD card: only the old game files there go',
+          'try:',
+          "    for _n in os.listdir('/sdcard'):",
+          "        if (_n.startswith('game') and _n.endswith('.py')) or _n in ('sprites.bin', 'maps.bin', 'cfg.py'):",
+          "            os.remove('/sdcard/' + _n)",
+          'except OSError:',
+          '    pass',
+        ].join('\n'), 60000);
         for (const f of files) {
           log('Uploading ' + f.name + ' (' + f.data.length + ' bytes)...');
           await this.writeFile(f.name, f.data);
-        }
-        if (dir) {
-          // a save from the old layout (save.json at the top) moves into the game's folder
-          await this.exec("import os\ntry:\n os.stat('" + dir + "save.json')\nexcept OSError:\n try:\n  os.rename('save.json', '" + dir + "save.json')\n except OSError:\n  pass");
-          // launch.txt holds the game's folder (from the top: /games/x, /flash/games/x or /sdcard/games/x)
-          // game.txt holds the game's folder (from the top: /games/x, /flash/games/x or /sdcard/games/x):
-          // main.py runs that game at every power-up. The old game menu (menu.py) is taken off the board.
-          await this.exec("import os\n_d = " + JSON.stringify(dir.replace(/\/$/, '')) + "\nif not _d.startswith('/'):\n _d = os.getcwd().rstrip('/') + '/' + _d\nf = open('game.txt', 'w')\nf.write(_d)\nf.close()\nfor _n in ('menu.py', 'launch.txt'):\n try:\n  os.remove(_n)\n except OSError:\n  pass");
         }
         log('Upload finished. Restarting the Pico...');
       } finally {

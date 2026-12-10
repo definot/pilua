@@ -3034,7 +3034,7 @@ def _wdt_start():
         if _ESP or _MX:
             return                 # (only the Pico's watchdog can be switched off again)
         import os
-        os.stat('/game.txt')
+        os.stat('/cfg.py')         # (a game uploaded by PiLua)
         from machine import WDT
         _wdt = WDT(timeout=8000)
     except Exception:

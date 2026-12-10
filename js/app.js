@@ -2327,7 +2327,7 @@
   $('#btnZip').onclick = () => {
     const files = exportFiles(); if (!files) return;
     download(PicoExport.zip(files), safeName() + '_pico.zip');
-    log('saved the zip. copy everything in it onto the pico, keeping the games folder (Thonny works).', 'ok');
+    log('saved the zip. copy everything in it onto the pico (Thonny works).', 'ok');
   };
 
   // ---- export as a web page: one .html file with the game, the preview engine and a player in it.
