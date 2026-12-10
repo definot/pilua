@@ -2580,11 +2580,23 @@
     if (fw && !fw.busy && fw.step === 'ask' && FL.FW[fw.board].kind === 'teensy' && d.vendorId === FL.HALFKAY.vendorId && d.productId === FL.HALFKAY.productId) $('#fwGo').click();
   });
   $('#btnPicoStop').onclick = async () => { if (serial.connected) await serial.interrupt(); };
+  // Clear board: everything goes except saved data (*.json), boot.py and memory cards
+  $('#btnPicoClear').onclick = async () => {
+    if (uploading) return;
+    if (!serial.supported) { log('This browser cannot talk to USB devices. Use Microsoft Edge or Chrome.', 'err'); return; }
+    if (!confirm('Clear the board? Every file on it is deleted except saves (.json files), boot.py and a memory card. The game on it goes too.')) return;
+    if (!(await ensureConnected())) return;
+    uploading = true;
+    try { await serial.clearBoard((m) => log(m, 'info')); log('the board is clear. Upload a game when you like.', 'ok'); }
+    catch (e) { log('Clearing failed: ' + e.message, 'err'); }
+    finally { uploading = false; }
+    setTimeout(refreshPicoFiles, 2500);
+  };
   let uploading = false;
   $('#btnUpload').onclick = async () => {
     if (uploading) return;
     const files = exportFiles(); if (!files) return;
-    log('converted lua to micropython (' + files.find(f => f.name.endsWith('/game.py')).data.length + ' bytes)', 'info');
+    log('converted lua to micropython (' + files.find(f => f.name === 'game.py' || f.name.endsWith('/game.py')).data.length + ' bytes)', 'info');
     if (!serial.supported) { log('This browser cannot talk to USB devices. Use Microsoft Edge or Chrome, or use Export ZIP.', 'err'); return; }
     if (!(await ensureConnected())) return;
     if (!serial.info) await checkBoard();

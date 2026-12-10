@@ -562,6 +562,46 @@
   // ---------- Web Serial: MicroPython raw REPL ----------
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   class PicoSerial {
+    // the board wipe: everything except *.json (saves), boot.py and memory cards; slug's old save moves up first
+    static wipePy(slug) {
+      return [
+          'import os',
+          'def _rm(p):',
+          '    try:',
+          '        st = os.stat(p)',
+          '    except OSError:',
+          '        return',
+          '    if st[0] & 0x4000:',
+          '        for n in os.listdir(p):',
+          "            _rm(p + '/' + n)",
+          '        try:',
+          '            os.rmdir(p)',
+          '        except OSError:',
+          '            pass',
+          "    elif not (p.endswith('.json') or p.endswith('/boot.py') or p == 'boot.py'):",
+          '        os.remove(p)',
+          "_s = 'games/' + " + JSON.stringify(slug || 'game') + " + '/save.json'",
+          'try:',
+          "    os.stat('save.json')",
+          'except OSError:',
+          '    try:',
+          "        os.rename(_s, 'save.json')",
+          '    except OSError:',
+          '        pass',
+          "_cwd = os.getcwd().rstrip('/')",
+          'for _n in os.listdir():',
+          "    if _n in ('sd', 'sdcard', 'flash', 'boot.py') or (_cwd + '/' + _n) in ('/sd', '/sdcard', '/flash'):",
+          '        continue                 # (a memory card or the other drive: never wiped)',
+          '    _rm(_n)',
+          '# a game kept on a Teensy\'s SD card: only the old game files there go',
+          'try:',
+          "    for _n in os.listdir('/sdcard'):",
+          "        if (_n.startswith('game') and _n.endswith('.py')) or _n in ('sprites.bin', 'maps.bin', 'cfg.py'):",
+          "            os.remove('/sdcard/' + _n)",
+          'except OSError:',
+          '    pass',
+        ].join('\n');
+    }
     constructor(onText) { this.onText = onText || (() => { }); this.buf = ''; this.port = null; this.capture = false; }
     get supported() { return 'serial' in navigator; }
     get connected() { return !!this.port; }
@@ -725,6 +765,13 @@
       if (errTxt.trim()) throw new Error(errTxt.trim());
       return out.replace(/\x01/g, '');
     }
+    // Clear board on its own: the same wipe as before an upload, then the board restarts
+    async clearBoard(log) {
+      await this.enterRaw();
+      try { log('Clearing the board (saves are kept)...'); await this.exec(PicoSerial.wipePy(''), 60000); }
+      finally { await this.write('\x02'); await sleep(100); this.capture = false; this.buf = ''; }
+      await this.write('\x04');
+    }
     async writeFile(name, data, progress) {
       // make the folders first (games/<name>/...)
       const parts = name.split('/').slice(0, -1);
@@ -773,43 +820,7 @@
         // a clean board first: everything goes except saved data (*.json: high scores, save slots,
         // the touch calibration) and boot.py. This game's save comes out of an old games folder first.
         log('Clearing the board (saves are kept)...');
-        await this.exec([
-          'import os',
-          'def _rm(p):',
-          '    try:',
-          '        st = os.stat(p)',
-          '    except OSError:',
-          '        return',
-          '    if st[0] & 0x4000:',
-          '        for n in os.listdir(p):',
-          "            _rm(p + '/' + n)",
-          '        try:',
-          '            os.rmdir(p)',
-          '        except OSError:',
-          '            pass',
-          "    elif not (p.endswith('.json') or p.endswith('/boot.py') or p == 'boot.py'):",
-          '        os.remove(p)',
-          "_s = 'games/' + " + JSON.stringify(files.slug || 'game') + " + '/save.json'",
-          'try:',
-          "    os.stat('save.json')",
-          'except OSError:',
-          '    try:',
-          "        os.rename(_s, 'save.json')",
-          '    except OSError:',
-          '        pass',
-          "_cwd = os.getcwd().rstrip('/')",
-          'for _n in os.listdir():',
-          "    if _n in ('sd', 'sdcard', 'flash', 'boot.py') or (_cwd + '/' + _n) in ('/sd', '/sdcard', '/flash'):",
-          '        continue                 # (a memory card or the other drive: never wiped)',
-          '    _rm(_n)',
-          '# a game kept on a Teensy\'s SD card: only the old game files there go',
-          'try:',
-          "    for _n in os.listdir('/sdcard'):",
-          "        if (_n.startswith('game') and _n.endswith('.py')) or _n in ('sprites.bin', 'maps.bin', 'cfg.py'):",
-          "            os.remove('/sdcard/' + _n)",
-          'except OSError:',
-          '    pass',
-        ].join('\n'), 60000);
+        await this.exec(PicoSerial.wipePy(files.slug), 60000);
         for (const f of files) {
           log('Uploading ' + f.name + ' (' + f.data.length + ' bytes)...');
           await this.writeFile(f.name, f.data);
