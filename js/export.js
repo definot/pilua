@@ -151,7 +151,16 @@
     return [
       '# main.py - PiLua game launcher (made by PiLua, do not edit).',
       '# Power up -> the game uploaded last runs straight away (its folder is in /game.txt).',
-      'import gc, os',
+      'import gc, os, sys',
+      '',
+      '# a game folder counts only when both its settings and its code are there',
+      'def _ok(d):',
+      '    try:',
+      "        os.stat(d + '/cfg.py')",
+      "        os.stat(d + '/game.py')",
+      '        return True',
+      '    except OSError:',
+      '        return False',
       '',
       '# the Teensy keeps its files in /flash (and an SD card in /sdcard); the Pico and ESP32 at the top',
       "_R = ''",
@@ -165,25 +174,24 @@
       'try:',
       "    with open(_R + '/game.txt') as f:",
       '        _pick = f.read().strip()',
-      "    os.stat(_pick + '/cfg.py')",
       'except OSError:',
+      '    pass',
+      'if _pick and not _ok(_pick):',
+      "    print('PiLua: ' + _pick + ' is not a whole game (game.py or cfg.py is missing) - looking for another')",
       '    _pick = None',
       'if _pick is None:                # (a board from before: the first game in /games)',
       "    for _root in (_R + '/games', '/sdcard/games', '/sd/games'):",
       '        try:',
       '            for _n in sorted(os.listdir(_root)):',
-      '                try:',
-      "                    os.stat(_root + '/' + _n + '/cfg.py')",
+      "                if _ok(_root + '/' + _n):",
       "                    _pick = _root + '/' + _n",
       '                    break',
-      '                except OSError:',
-      '                    pass',
       '        except OSError:',
       '            pass',
       '        if _pick:',
       '            break',
       'if _pick is None:',
-      "    print('PiLua: no game on this board yet - upload one from PiLua')",
+      "    print('PiLua: no whole game on this board - upload one from PiLua')",
       '    raise SystemExit',
       '_d = {}',
       "with open(_pick + '/cfg.py') as f:",
@@ -195,6 +203,7 @@
       '_bufs = (bytearray(_n), bytearray(_n))',
       'import pge',
       "os.chdir(_pick)                  # the game's own files (and its save.json) are in its folder",
+      "sys.path.insert(0, _pick)        # and import game from there, however the board treats ''",
       'gc.collect()',
       'pge.setup(_c, _bufs)',
       'del _bufs, _c',
@@ -678,10 +687,15 @@
       this.buf = '';
       await this.write('\x01');
       await this.waitFor('raw REPL; CTRL-B to exit\r\n>');
+      this.noPaste = false;
       // the Teensy's own files are in /flash (it starts in /sdcard when a card is in): work from there
       await this.exec("import os\ntry:\n os.chdir('/flash')\nexcept OSError:\n pass");
     }
     async exec(code, timeout = 10000) {
+      if (!this.noPaste) {
+        const r = await this.execPaste(code, timeout);
+        if (r !== null) return r;
+      }
       await this.write(code);
       await this.write('\x04');
       await this.waitFor('OK', timeout);
@@ -690,6 +704,55 @@
       await this.waitFor('>', timeout);
       if (errTxt.trim()) throw new Error(errTxt.trim());
       return out;
+    }
+    // "raw paste" (MicroPython 1.14+, what mpremote uses): the board says each time it has room for more,
+    // so nothing is lost on boards with a slow USB-serial chip (ESP32). null = the board can't do it.
+    async execPaste(code, timeout) {
+      const data = new TextEncoder().encode(code);
+      this.buf = '';
+      await this.writer.write(new TextEncoder().encode('\x05A\x01'));
+      const t0 = Date.now();
+      while (this.buf.length < 2 && Date.now() - t0 < 1000) await sleep(5);
+      if (this.buf.slice(0, 2) !== 'R\x01') {
+        // no raw paste: back to the plain raw REPL for the rest of this connection
+        this.noPaste = true;
+        const said = this.buf;
+        await sleep(200); this.buf = '';
+        // "R\x00" = understood but not built in: the raw REPL is still waiting. Anything else: start it again
+        if (said.slice(0, 2) !== 'R\x00') { await this.write('\r\x03\x03'); await sleep(150); this.buf = ''; await this.write('\x01'); await this.waitFor('raw REPL; CTRL-B to exit\r\n>'); }
+        return null;
+      }
+      while (this.buf.length < 4) { if (Date.now() - t0 > timeout) throw new Error('Timed out waiting for the board (raw paste)'); await sleep(5); }
+      // the window size (2 bytes, little end first); a byte over 127 can't come through as text, so
+      // then count 128, which is never more than the board allows
+      const lo = this.buf.charCodeAt(2), hi = this.buf.charCodeAt(3);
+      const win = lo < 128 && hi < 128 ? Math.max(16, lo + hi * 256) : 128;
+      this.buf = this.buf.slice(4);
+      let credit = win, i = 0, t1 = Date.now();
+      while (i < data.length) {
+        if (credit > 0) {
+          const n = Math.min(credit, data.length - i);
+          await this.writer.write(data.slice(i, i + n));
+          i += n; credit -= n; t1 = Date.now();
+          continue;
+        }
+        // wait for the board to say "more" (\x01), or "stop" (\x04)
+        let k;
+        while ((k = this.buf.search(/[\x01\x04]/)) < 0) {
+          if (Date.now() - t1 > timeout) throw new Error('Timed out waiting for the board to take more code');
+          await sleep(2);
+        }
+        const ch = this.buf[k]; this.buf = this.buf.slice(k + 1);
+        if (ch === '\x04') { await this.writer.write(new TextEncoder().encode('\x04')); throw new Error('the board stopped the upload'); }
+        credit += win;
+      }
+      await this.writer.write(new TextEncoder().encode('\x04'));
+      await this.waitFor('\x04', timeout);            // the board has all of it (and runs it now)
+      const out = await this.waitFor('\x04', timeout);
+      const errTxt = await this.waitFor('\x04', timeout);
+      await this.waitFor('>', timeout);
+      if (errTxt.trim()) throw new Error(errTxt.trim());
+      return out.replace(/\x01/g, '');
     }
     async writeFile(name, data, progress) {
       // make the folders first (games/<name>/...)
