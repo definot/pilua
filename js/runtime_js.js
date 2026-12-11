@@ -498,6 +498,11 @@
         link_send: (v) => { const ch = M.linkOpen(); if (ch) ch.postMessage(JSON.stringify(M.linkOut(v))); },
         link_recv: () => { M.linkOpen(); return M.lnk.inbox.length ? M.lnk.inbox.shift() : undefined; },
         link_connected: () => { M.linkOpen(); return M.lnk.seen > 0 && performance.now() - M.lnk.seen < 1500; },
+        // ESP-01 Wi-Fi module: only on the board. In the preview nobody is connected and wifi_send goes to the console
+        wifi_ready: () => true,
+        wifi_clients: () => 0,
+        wifi_recv: () => { M.once('wifi', '(preview) wifi: the ESP-01 works on the board only: wifi_recv() gives nil here, wifi_send() shows in this console'); return undefined; },
+        wifi_send: (v) => { M.log('wifi> ' + tostring(v)); },
         // tilt sensor / joystick / vibration: in the preview the mouse is the tilt (how far it is from the
         // middle of the screen; a phone's own tilt on an exported web page), the arrow keys are the joystick
         tilt: () => {

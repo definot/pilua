@@ -304,6 +304,20 @@ window.PFDictionary = [
     u: ['"Waiting for player 2..." screens', 'Pausing when the other one leaves'],
     e: 'if not link_connected() then print("WAITING...", 40, 60, 7) end' },
 
+  // ---------------------------------------------------------------- Wi-Fi module (ESP-01)
+  { n: 'wifi_recv', s: 'wifi_recv()', c: 'Wi-Fi (ESP-01)', d: 'The next line typed by a phone or PC connected to the ESP-01\'s network (they open http://192.168.4.1 in a browser), or nil.',
+    u: ['Controlling the game from a phone', 'Typing commands into a game'],
+    e: 'local m = wifi_recv()\nwhile m do\n  if m == "jump" then vy = -4 end\n  m = wifi_recv()\nend' },
+  { n: 'wifi_send', s: 'wifi_send(text)', c: 'Wi-Fi (ESP-01)', d: 'Shows a line of text on the page of every phone or PC connected to the ESP-01 (takes a few milliseconds: not every frame).',
+    u: ['Showing the score on a phone', 'Answering commands'],
+    e: 'wifi_send("score: " .. score)' },
+  { n: 'wifi_clients', s: 'wifi_clients()', c: 'Wi-Fi (ESP-01)', d: 'How many phones / PCs are connected to the game right now.',
+    u: ['"Connect your phone" screens'],
+    e: 'if wifi_clients() == 0 then print("JOIN WI-FI PiLua", 4, 60, 7) end' },
+  { n: 'wifi_ready', s: 'wifi_ready()', c: 'Wi-Fi (ESP-01)', d: 'true when the ESP-01 answered and its Wi-Fi network is up.',
+    u: ['Checking the wiring'],
+    e: 'if not wifi_ready() then print("NO WI-FI", 4, 4, 8) end' },
+
   // ---------------------------------------------------------------- board
   { n: 'machine.led', s: 'machine.led = true', c: 'Board', d: 'Turns the little LED on the board on or off.',
     u: ['Blinking when you score', 'Showing the game is running'],

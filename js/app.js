@@ -1811,6 +1811,22 @@
         <b>Lining up the pen:</b> the first time the game starts, the board shows 4 crosses: tap each one with the pen. The board keeps the result (also for other games), even when the touch layer is flipped or turned.
         To do it again: <b>Calibrate the touch again</b> (board plugged in), or call <code>touch_calibrate()</code> from your game. You can also type the numbers yourself (from <code>print(touch_raw())</code> at each edge).
         <code>touch_button("a", x, y, w, h, "JUMP")</code> in <code>_draw</code> puts a button on the screen that presses A. In the preview, the mouse, a finger or a pen on the game is the touch.</div>` : ''}
+      ${esp ? '' : `<h3>Wi-Fi module (optional)</h3>
+      <div class="grid">
+        ${sel('Wi-Fi module', 'wifi', [['', 'None'], ['esp01', 'ESP-01 / ESP-01S (ESP8266, AT firmware)']])}
+        ${hw.wifi === 'esp01' ? `
+        ${num('RX pin (wired to the ESP-01\'s TX)', 'hw', 'wifi_rx', { ph: teensy ? '7' : '5' })}
+        ${teensy ? '' : num('TX pin (wired to the ESP-01\'s RX)', 'hw', 'wifi_tx', { ph: 'RX - 1' })}
+        ${num('EN pin (optional, blank = EN on 3.3V)', 'hw', 'wifi_en', { ph: 'none' })}
+        <label class="field"><span>Network name</span><input type="text" data-obj="hw" data-key="wifi_name" value="${String(hw.wifi_name || '').replace(/["<>&]/g, '')}" placeholder="PiLua" maxlength="31"></label>
+        <label class="field"><span>Password (8+ letters, empty = open)</span><input type="text" data-obj="hw" data-key="wifi_pass" value="${String(hw.wifi_pass || '').replace(/["<>&]/g, '')}" placeholder="none" maxlength="63"></label>` : ''}
+      </div>
+      ${hw.wifi === 'esp01' ? `<div class="note">ESP-01 wiring: <b>VCC</b> → 3.3V (not 5V, and not a GPIO: it needs up to 300 mA), <b>EN</b> → 3.3V or the EN pin above
+        (then PiLua switches the ESP-01 on and resets it at every start; its <b>RST</b> can go on the same pin), <b>GND</b> → GND, its <b>TX</b> → the RX pin above, its <b>RX</b> → ${teensy ? 'the TX pin printed next to it on the Teensy' : 'the TX pin (the one before RX unless you set it)'}.
+        ${teensy ? 'Teensy: a Serial RX pin (0, 7, 15, 16, 21, 25, 28 or 34).' : 'Pico: an RX pin of a UART (GP1, 13, 17, 29 or GP5, 9, 21, 25), not the same UART as the link or a mouse bridge.'}
+        When the game starts, the ESP-01 makes the Wi-Fi network <b>${String(hw.wifi_name || 'PiLua').replace(/["<>&]/g, '')}</b>. Join it with a phone or PC and open <b>http://192.168.4.1</b> in a browser: a page with a text box and Send (no app needed; TCP / telnet apps can use port 80 too).
+        <code>wifi_recv()</code> gives each line sent from there, <code>wifi_send(text)</code> shows a line on everyone's page, <code>wifi_clients()</code> is how many are connected.
+        If it keeps restarting, give the ESP-01 its own 3.3V regulator or a big capacitor (100 µF+) across VCC and GND. In the preview nobody is connected, and <code>wifi_send</code> shows in the console.</div>` : ''}`}
       ${esp ? '' : `<h3>USB mouse (optional)</h3>
       <div class="grid">
         ${sel('Mouse', 'mouse', [['', 'No mouse'], ['usb', teensy ? 'USB host port: mouse + keyboard (PiLua Teensy firmware)' : 'Wired to this board (PiLua mouse firmware)'], ['bridge', 'Through a bridge board (UART)']])}
@@ -1852,10 +1868,10 @@
         let v;
         if (inp.type === 'checkbox') v = inp.checked;
         else if (inp.type === 'number') v = inp.value === '' ? null : Math.round(+inp.value);
-        else v = /^\d+$/.test(inp.value) ? +inp.value : inp.value;
+        else v = /^\d+$/.test(inp.value) && !/^wifi_(name|pass)$/.test(inp.dataset.key) ? +inp.value : inp.value;
         if (inp.dataset.obj === 'game' && v === null) return;
         obj[k] = v;
-        if (inp.dataset.obj === 'hw' && k !== 'board' && k !== 'overclock' && !k.startsWith('mouse') && !k.startsWith('link')) hw.preset = '';
+        if (inp.dataset.obj === 'hw' && k !== 'board' && k !== 'overclock' && !k.startsWith('mouse') && !k.startsWith('link') && !k.startsWith('wifi')) hw.preset = '';
         if (k === 'link_group') obj[k] = String(v).replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
         if (k === 'board') useBoardPins(hw, true);
         // the Teensy's SPI buses have fixed clock and data pins
@@ -2775,6 +2791,9 @@
       ['link_send(value)', 'Two-player link: send a number, string, true/false or a table to the other board (wired TX/RX/GND, pins in Hardware settings). In the preview it goes to PiLua in another tab.'],
       ['link_recv()', 'The next value the other board sent, or nil if nothing new came. Read it every frame: <code>local m = link_recv() while m do ... m = link_recv() end</code>'],
       ['link_connected()', 'True while the other board is there (it says hello twice a second by itself). With <b>Link: Wi-Fi</b> in Hardware settings it works without wires (ESP32 boards and the Pico W).'],
+      ['wifi_recv()', 'ESP-01 Wi-Fi module (Hardware settings): the next line sent by a phone or PC that joined its network and opened http://192.168.4.1 in a browser, or nil. Read it every frame: <code>local m = wifi_recv() while m do ... m = wifi_recv() end</code>'],
+      ['wifi_send(text)', 'Show a line of text on the page of everyone connected to the ESP-01 (a few ms each: a few times a second, not every frame).'],
+      ['wifi_clients() / wifi_ready()', 'How many phones / PCs are connected; true when the ESP-01 made its network. In the preview: true, 0, and wifi_send shows in the console.'],
       ['spr_rot("ship", x, y, angle, [scale])', 'Draw a sprite turned clockwise by <code>angle</code> degrees around its middle, and <code>scale</code> times bigger (2 = double). On the board each turned picture is worked out once and kept, so the first frame at a new angle is a bit slower.'],
       ['spr_scale("coin", x, y, scale)', 'Draw a sprite bigger (2, 3 ...) or smaller (0.5) around the same middle.'],
       ['add_score(name, score)', 'High scores: put a score in the top 10 that is saved on the board (it stays after switching off). Gives its place 1-10, or nil if it was too low.'],

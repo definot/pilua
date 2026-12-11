@@ -118,6 +118,9 @@
       touch_cal: [hw.touch_x0, hw.touch_x1, hw.touch_y0, hw.touch_y1].some(v => v !== undefined && v !== null && v !== '')
         ? [hw.touch_x0 ?? 200, hw.touch_x1 ?? 3900, hw.touch_y0 ?? 200, hw.touch_y1 ?? 3900, hw.touch_swap ? 1 : 0] : null,
       link_group: hw.link_group || null,
+      wifi: hw.wifi === 'esp01' && !isEsp32(hw.board) ? 'esp01' : null,
+      wifi_rx: hw.wifi_rx ?? (isTeensy(hw.board) ? 7 : 5), wifi_tx: hw.wifi_tx ?? null, wifi_en: hw.wifi_en ?? null,
+      wifi_name: hw.wifi_name || 'PiLua', wifi_pass: hw.wifi_pass || '',
       game_w: project.game.w, game_h: project.game.h, scale: project.game.scale || 1, fps: project.game.fps, border: project.game.border,
       palette: project.palette.map(hex565), transparent: project.transparent, sprites: 'sprites.bin',
       hitboxes: hitboxes(project),
@@ -693,11 +696,21 @@
     }
     async enterRaw() {
       this.capture = true;
-      await this.write('\r\x03\x03');
-      await sleep(150);
-      this.buf = '';
-      await this.write('\x01');
-      await this.waitFor('raw REPL; CTRL-B to exit\r\n>');
+      // a board that is restarting (or busy starting its game) may miss the first knock: keep knocking
+      let ok = false, last;
+      for (let i = 0; i < 8 && !ok; i++) {
+        try {
+          await this.write('\r\x03\x03');
+          await sleep(i ? 400 : 150);
+          await this.write('\x03');
+          await sleep(100);
+          this.buf = '';
+          await this.write('\x01');
+          await this.waitFor('raw REPL; CTRL-B to exit\r\n>', 1500);
+          ok = true;
+        } catch (e) { last = e; await this.write('\x02').catch(() => {}); }
+      }
+      if (!ok) throw new Error('the board does not answer (raw REPL). Press its RESET (EN) button and try again. ' + (last ? '(' + last.message + ')' : ''));
       this.noPaste = false;
       // the Teensy's own files are in /flash (it starts in /sdcard when a card is in): work from there
       await this.exec("import os\ntry:\n os.chdir('/flash')\nexcept OSError:\n pass");

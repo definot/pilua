@@ -452,6 +452,7 @@ def setup(cfg, bufs=None):
     _bz_pins[0] = cfg.get('buzzer')    # beep / tune / sfx (and music too, without a second buzzer)
     _bz_pins[1] = cfg.get('buzzer2')   # optional: music on its own buzzer, at the same time as effects
     _link_setup(cfg)
+    _wifi_setup(cfg)
     _extras_setup(cfg)
     _touch_setup(cfg, dw, dh)
     # RGB LED pin for neopixel(): GP23 on a YD-RP2040, GPIO48 on most ESP32-S3 boards
@@ -525,6 +526,9 @@ def _poll():
         _sound_tick()
     if _lk is not None:
         _link_poll()
+    if _wf is not None:
+        _wf_feed()
+        _wifi_serve()
     if _musb is not None:
         _mpoll_usb()
     elif _muart is not None:
@@ -1879,6 +1883,325 @@ def link_recv():
 
 def link_connected():
     return _lk is not None and _lk_seen != 0 and _time.ticks_diff(_time.ticks_ms(), _lk_seen) < 1500
+
+# ---------------------------------------------------------------- ESP-01 Wi-Fi module
+# An ESP-01 (ESP8266 with the stock AT firmware) on a UART makes its own Wi-Fi network.
+# Phones and PCs join it and connect to 192.168.4.1 port 23 (any TCP / telnet app);
+# wifi_recv() gives each line they type, wifi_send(text) sends a line to all of them.
+# AT replies, "0,CONNECT" / "0,CLOSED" and "+IPD,<id>,<len>:<data>" all arrive on the same UART.
+_wf = None
+_wf_buf = b''
+_wf_in = []          # lines from the connected devices, oldest first
+_wf_part = {}        # connection id -> the start of a line still being typed
+_wf_conns = set()    # open connections (0 - 4)
+_wf_flags = set()    # b'OK', b'ERROR', b'SEND OK', b'>' ... seen since the last _wf_cmd
+_wf_ok = False
+_wf_told = False
+_wf_want = False     # the ESP-01 is picked in Hardware settings (even if it did not answer)
+_WF_PORT = 80        # browsers (http://192.168.4.1) and TCP / telnet apps share this port
+# a browser connection sends "GET ..." first: it gets the little web page, /send?m=... goes to
+# wifi_recv(), /poll?n=... gives the lines wifi_send() sent after line n. Then it is closed.
+_wf_http = {}        # connection id -> the request so far (browser connections only)
+_wf_req = []         # (id, request line) waiting for an answer
+_wf_log = []         # (number, text) of the last lines wifi_send() sent, for the browsers
+_wf_seq = 0
+_wf_seen = {}        # browser page id -> when it last asked (wifi_clients counts them)
+_wf_busy = False
+_WF_PAGE = b'''<!DOCTYPE html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>PiLua</title>
+<style>body{font:18px sans-serif;margin:16px;background:#14141a;color:#eee}form{display:flex;gap:8px}input{flex:1;min-width:0}input,button{font-size:20px;padding:8px;border-radius:8px;border:1px solid #555;background:#222;color:#eee}#l{white-space:pre-wrap;margin-top:14px;color:#9c9}</style>
+<form id=f><input id=m autocomplete=off placeholder="type here"><button>Send</button></form><div id=l></div>
+<script>var n=0,id=Math.random().toString(36).slice(2),l=document.getElementById('l'),m=document.getElementById('m');
+document.getElementById('f').onsubmit=function(e){e.preventDefault();if(m.value)fetch('/send?id='+id+'&m='+encodeURIComponent(m.value));m.value='';m.focus()};
+function p(){fetch('/poll?id='+id+'&n='+n).then(function(r){return r.text()}).then(function(t){var a=t.split('\\n');n=+a.shift()||n;a.forEach(function(x){if(x)l.textContent=x+'\\n'+l.textContent})}).catch(function(){}).then(function(){setTimeout(p,800)})}p();m.focus()</script>
+'''
+
+def _wf_feed():
+    global _wf_buf
+    n = _wf.any()
+    if n:
+        d = _wf.read(n)
+        if d:
+            _wf_buf += d
+    b = _wf_buf
+    while b:
+        if b[:5] == b'+IPD,':
+            c = b.find(b':')
+            if c < 0:
+                break                 # the header is still coming
+            try:
+                cid, ln = [int(x) for x in b[5:c].split(b',')[:2]]
+            except ValueError:
+                b = b[1:]
+                continue
+            if len(b) < c + 1 + ln:
+                break                 # the data is still coming
+            _wf_data(cid, b[c + 1:c + 1 + ln])
+            b = b[c + 1 + ln:]
+            continue
+        if b[:1] == b'>':             # "send your data now" (no end of line after it)
+            _wf_flags.add(b'>')
+            b = b[1:]
+            continue
+        e = b.find(b'\n')
+        if e < 0:
+            if len(b) > 512:
+                b = b''
+            break
+        line = b[:e].strip()
+        b = b[e + 1:]
+        if not line:
+            continue
+        if line.endswith(b',CONNECT') and line[:1].isdigit():
+            _wf_conns.add(int(line[:1]))
+        elif line.endswith(b',CLOSED') and line[:1].isdigit():
+            _wf_conns.discard(int(line[:1]))
+            _wf_part.pop(int(line[:1]), None)
+            _wf_http.pop(int(line[:1]), None)
+        else:
+            _wf_flags.add(line)
+    _wf_buf = b
+    if len(_wf_in) > 64:
+        del _wf_in[:-64]
+
+def _wf_data(cid, d):
+    h = _wf_http.get(cid)
+    if h is None and cid not in _wf_part and d[:4] in (b'GET ', b'POST', b'HEAD'):
+        h = b''                       # a browser
+    if h is not None:
+        if h is True:
+            return                    # answered already: the rest (a POST body) is not needed
+        h += d
+        if b'\r\n\r\n' in h or len(h) > 1500:
+            _wf_req.append((cid, h.split(b'\r\n', 1)[0]))
+            h = True
+        _wf_http[cid] = h
+        return
+    # telnet apps send a few control bytes when they connect: keep only text
+    t = _wf_part.get(cid, '') + ''.join(chr(c) for c in d if c == 10 or 32 <= c < 127)
+    while '\n' in t:
+        line, t = t.split('\n', 1)
+        _wf_in.append(line)
+    _wf_part[cid] = t[-200:]
+
+def _wf_wait(tokens, ms):
+    t = _time.ticks_ms()
+    while _time.ticks_diff(_time.ticks_ms(), t) < ms:
+        _wf_feed()
+        for k in tokens:
+            if k in _wf_flags:
+                return k
+        _time.sleep_ms(2)
+    return None
+
+def _wf_cmd(c, ms=1000):
+    _wf_flags.clear()
+    _wf.write(c + '\r\n')
+    return _wf_wait((b'OK', b'ERROR', b'FAIL', b'no change'), ms) in (b'OK', b'no change')
+
+def _wifi_setup(cfg):
+    global _wf, _wf_ok, _wf_want
+    if cfg.get('wifi') != 'esp01':
+        return
+    _wf_want = True
+    rx = cfg.get('wifi_rx')
+    if rx is None:
+        print('wifi: set the ESP-01 RX pin in PiLua (Hardware settings)')
+        return
+    from machine import UART
+    try:
+        if _MX:
+            uid = {0: 1, 7: 2, 15: 3, 16: 4, 21: 5, 25: 6, 28: 7, 34: 8}.get(rx)
+            if uid is None:
+                print('wifi: pin %d is not a UART RX pin (use 0, 7, 15, 16, 21, 25, 28 or 34)' % rx)
+                return
+            if rx in (cfg.get('link_rx'), cfg.get('mouse_rx')):
+                print('wifi: that Serial port is used by the link or the mouse bridge already: pick another RX pin')
+                return
+            def mk(b):
+                try:
+                    return UART(uid, baudrate=b, rxbuf=1024)
+                except TypeError:
+                    return UART(uid, baudrate=b)
+        elif _ESP:
+            print('wifi: an ESP32 has Wi-Fi built in, it needs no ESP-01')
+            return
+        else:
+            uid = 0 if rx in (1, 13, 17, 29) else 1 if rx in (5, 9, 21, 25) else None
+            if uid is None:
+                print('wifi: GP%d is not a UART RX pin (use GP1, 13, 17, 29, 5, 9, 21 or 25)' % rx)
+                return
+            for k in ('link_rx', 'mouse_rx'):
+                m = cfg.get(k)
+                if m is not None and (0 if m in (1, 13, 17, 29) else 1) == uid and (k != 'link_rx' or cfg.get('link_mode') != 'wifi'):
+                    print('wifi: the %s uses that UART already: pick an RX pin of the other UART' % ('link' if k == 'link_rx' else 'mouse bridge'))
+                    return
+            tx = cfg.get('wifi_tx')
+            tx = _Pin(_pn(rx - 1 if tx is None else tx))
+            mk = lambda b: UART(uid, baudrate=b, tx=tx, rx=_Pin(_pn(rx)), rxbuf=1024)
+        en = cfg.get('wifi_en')
+        if en is not None:
+            # EN on a GPIO: off for a moment, then on = a fresh start of the ESP-01 every time
+            p = _Pin(_pn(en), _Pin.OUT)
+            p.value(0)
+            _time.sleep_ms(100)
+            p.value(1)
+            _time.sleep_ms(800)          # its firmware needs a moment before it takes AT commands
+        found = False
+        for baud in (115200, 9600):
+            _wf = mk(baud)
+            for tries in range(4):       # the ESP-01 needs a moment after power-up
+                if _wf_cmd('AT', 400):
+                    found = True
+                    break
+            if found:
+                break
+        if not found:
+            print('wifi: no answer from the ESP-01 (check: its TX -> RX pin, RX -> TX pin, VCC and EN on 3.3V)')
+            _wf = None
+            return
+        _wf_cmd('ATE0')
+        name = str(cfg.get('wifi_name') or 'PiLua').replace('"', '')[:31]
+        pw = str(cfg.get('wifi_pass') or '').replace('"', '')[:63]
+        if 0 < len(pw) < 8:
+            print('wifi: the password needs 8 letters or more: the network is open (no password)')
+            pw = ''
+        _wf_flags.clear()
+        _wf.write('AT+CWSAP?\r\n')
+        _wf_wait((b'OK', b'ERROR'), 1000)
+        want = ('"%s","%s"' % (name, pw)).encode()
+        have = [f for f in _wf_flags if f.startswith(b'+CWSAP')]
+        # only write the setting when it changed (the ESP-01 keeps it in its flash)
+        if _wf_cmd('AT+CWMODE=2') and not (have and want in have[0]):
+            ap = '"%s","%s",5,%d' % (name, pw, 3 if pw else 0)
+            if not _wf_cmd('AT+CWSAP=' + ap, 4000) and not _wf_cmd('AT+CWSAP_DEF=' + ap, 4000):
+                print('wifi: the ESP-01 did not take the network name / password')
+        _wf_cmd('AT+CIPMUX=1')
+        _wf_ok = _wf_cmd('AT+CIPSERVER=1,%d' % _WF_PORT)
+        _wf_cmd('AT+CIPSTO=300')         # a connection nobody uses closes after 5 minutes
+        print('wifi: network "%s"%s: join it, then open http://192.168.4.1 in a browser' % (name, '' if pw else ' (open)') if _wf_ok else 'wifi: the ESP-01 could not start its server')
+    except Exception as e:
+        print('wifi:', e)
+        _wf = None
+
+def _wifi_off():
+    global _wf_told
+    if not _wf_told and not _wf_want:
+        _wf_told = True
+        print('wifi: pick the ESP-01 Wi-Fi module in PiLua (Hardware settings)')
+
+def _wf_tx(cid, d):                   # send bytes to one connection (at most 2048 at a time)
+    for i in range(0, len(d), 2048):
+        p = d[i:i + 2048]
+        _wf_flags.clear()
+        _wf.write('AT+CIPSEND=%d,%d\r\n' % (cid, len(p)))
+        if _wf_wait((b'>', b'ERROR', b'link is not valid'), 300) != b'>':
+            return False
+        _wf_flags.clear()
+        _wf.write(p)
+        if _wf_wait((b'SEND OK', b'SEND FAIL', b'ERROR'), 1000) != b'SEND OK':
+            return False
+    return True
+
+def _wf_unq(v):                       # "a+b%21" -> "a b!"
+    v = v.replace(b'+', b' ')
+    o = bytearray()
+    i = 0
+    while i < len(v):
+        if v[i] == 37 and i + 2 < len(v):
+            try:
+                o.append(int(str(v[i + 1:i + 3], 'ascii'), 16))
+                i += 3
+                continue
+            except Exception:
+                pass
+        o.append(v[i])
+        i += 1
+    try:
+        return str(bytes(o), 'utf-8')
+    except Exception:
+        return ''.join(chr(c) for c in o if 32 <= c < 127)
+
+def _wf_answer(cid, line):
+    parts = line.split(b' ')
+    path = parts[1] if len(parts) > 1 else b'/'
+    q = {}
+    if b'?' in path:
+        path, qs = path.split(b'?', 1)
+        for kv in qs.split(b'&'):
+            k, _, v = kv.partition(b'=')
+            q[k] = _wf_unq(v)
+    if q.get(b'id'):
+        _wf_seen[q[b'id']] = _time.ticks_ms()
+    ct = b'text/plain; charset=utf-8'
+    code = b'200 OK'
+    if path == b'/':
+        body = _WF_PAGE
+        ct = b'text/html; charset=utf-8'
+    elif path == b'/send':
+        m = q.get(b'm', '')
+        if m:
+            _wf_in.append(m[:200])
+        body = b'ok'
+    elif path == b'/poll':
+        try:
+            n = int(q.get(b'n') or 0)
+        except ValueError:
+            n = 0
+        body = ('%d\n' % _wf_seq + '\n'.join(t for s, t in _wf_log if s > n)).encode()
+    else:
+        code = b'404 Not Found'
+        body = b'not here'
+    _wf_tx(cid, b'HTTP/1.1 ' + code + b'\r\nContent-Type: ' + ct + b'\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: '
+           + str(len(body)).encode() + b'\r\n\r\n' + body)
+    _wf_cmd('AT+CIPCLOSE=%d' % cid, 500)
+
+def _wifi_serve():                    # answer the browsers (every frame, from _poll)
+    global _wf_busy
+    if _wf_busy or not _wf_req:
+        return
+    _wf_busy = True
+    try:
+        while _wf_req:
+            cid, line = _wf_req.pop(0)
+            _wf_answer(cid, line)
+    finally:
+        _wf_busy = False
+
+def wifi_ready():
+    return _wf is not None and _wf_ok
+
+def wifi_clients():
+    if _wf is None:
+        return 0
+    _wf_feed()
+    now = _time.ticks_ms()
+    for k in [k for k, t in _wf_seen.items() if _time.ticks_diff(now, t) > 3000]:
+        del _wf_seen[k]
+    return len([c for c in _wf_conns if c not in _wf_http]) + len(_wf_seen)
+
+def wifi_recv():
+    if _wf is None:
+        _wifi_off()
+        return None
+    _wf_feed()
+    _wifi_serve()
+    return _wf_in.pop(0) if _wf_in else None
+
+def wifi_send(v=None):
+    global _wf_seq
+    if _wf is None:
+        _wifi_off()
+        return
+    _wf_feed()
+    t = tostring(v)
+    _wf_seq += 1
+    _wf_log.append((_wf_seq, t))
+    if len(_wf_log) > 20:
+        del _wf_log[0]
+    d = (t + '\r\n').encode()
+    for cid in sorted(c for c in _wf_conns if c not in _wf_http):
+        if not _wf_tx(cid, d):
+            _wf_conns.discard(cid)
 
 # maps from the PiLua map editor: map("level1", x, y) draws it (only the part on screen),
 # tile_at("level1", px, py) is the sprite name at that spot (nil = empty),
