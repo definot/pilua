@@ -564,6 +564,11 @@
 
   // ---------- Web Serial: MicroPython raw REPL ----------
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  function engineHash() {
+    let h = 0x811c9dc5;
+    for (const b of new TextEncoder().encode(global.PicoRuntimePy.build())) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+    return h;
+  }
   class PicoSerial {
     // the board wipe: everything except *.json (saves), boot.py and memory cards; slug's old save moves up first
     static wipePy(slug) {
@@ -785,6 +790,29 @@
       finally { await this.write('\x02'); await sleep(100); this.capture = false; this.buf = ''; }
       await this.write('\x04');
     }
+    // The engine precompiled on the PC (js/pge_<chip>.mpy, made by tools/build_mpy.py): about half the
+    // size, and the board does not have to compile 110 KB of Python, so the game starts with much more
+    // free memory. Used only when the board takes exactly this .mpy (version 6.3 = MicroPython 1.23+,
+    // and its kind of chip, since the fast viper functions are machine code) and the file was made from
+    // this very engine; otherwise the engine goes as Python source, as before.
+    async withMpyEngine(files, log) {
+      try {
+        const v = parseInt((await this.exec("import sys\nprint(getattr(sys.implementation, '_mpy', 0))")).trim(), 10) || 0;
+        if ((v & 0xff) !== 6 || ((v >> 8) & 3) !== 3) { log('Engine: Python source (this MicroPython takes no v6.3 .mpy)'); return files; }
+        const tag = (/[?&]v=(\w+)/.exec((document.querySelector('script[src*="js/export.js"]') || {}).src || '') || [])[1] || Date.now();
+        const meta = await (await fetch('js/pge.mpy.json?v=' + tag)).json();
+        const name = meta.files[v >> 10];
+        if (!name) { log('Engine: Python source (no .mpy for this chip)'); return files; }
+        if (meta.hash !== engineHash()) { log('Engine: Python source (pge.mpy is older than the engine)'); return files; }
+        const r = await fetch('js/' + name + '?v=' + tag); if (!r.ok) throw new Error(name + ': ' + r.status);
+        const data = new Uint8Array(await r.arrayBuffer());
+        const out = files.filter(f => !/^pge(_\d+)?\.py$/.test(f.name));
+        out.splice(1, 0, { name: 'pge.mpy', data });
+        out.lineMap = files.lineMap; out.slug = files.slug;
+        log('Engine: precompiled (' + name + ', ' + data.length + ' bytes)');
+        return out;
+      } catch (e) { log('Engine: Python source (' + e.message + ')'); return files; }
+    }
     async writeFile(name, data, progress) {
       // make the folders first (games/<name>/...)
       const parts = name.split('/').slice(0, -1);
@@ -810,6 +838,7 @@
         log('Board: MicroPython ' + ver);
         const [maj, min] = ver.split(' ').map(Number);
         if (maj === 1 && min < 20) log('WARNING: MicroPython 1.20+ is required (framebuf.ellipse / blit palette). Please update the firmware.');
+        files = await this.withMpyEngine(files, log);
         // tidy up: files of the old one-game layout at the top, and old parts of this game
         const cfgF = files.find(f => f.name === 'cfg.py' || f.name.endsWith('/cfg.py'));
         const dir = cfgF ? cfgF.name.replace(/cfg\.py$/, '') : '';
@@ -1068,5 +1097,5 @@ ${player}
 `;
   }
 
-  global.PicoExport = { hitOf, webPage, songSteps, scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode, touchPins };
+  global.PicoExport = { engineHash, hitOf, webPage, songSteps, scriptsOf, DISPLAY_PRESETS, BOARDS, isEsp32, isTeensy, familyOf, PICO_DEFAULTS, buildMainPy, buildCfgPy, gameSlug, buildGamePy, buildSpritesBin, buildFiles, zip, PicoSerial, memoryReport, hwConfig, mouseMode, touchPins };
 })(typeof window !== 'undefined' ? window : globalThis);
