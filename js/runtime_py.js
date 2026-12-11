@@ -1990,6 +1990,8 @@ def _wf_wait(tokens, ms):
         for k in tokens:
             if k in _wf_flags:
                 return k
+        if _wdt is not None:
+            _wdt.feed()               # waiting for the ESP-01 is not a frozen game
         _time.sleep_ms(2)
     return None
 
@@ -2089,16 +2091,32 @@ def _wifi_off():
         _wf_told = True
         print('wifi: pick the ESP-01 Wi-Fi module in PiLua (Hardware settings)')
 
+def _wf_put(b):                        # the UART may take only part of a long write: send all of it
+    mv = memoryview(b)
+    t = _time.ticks_ms()
+    while len(mv) and _time.ticks_diff(_time.ticks_ms(), t) < 3000:
+        n = _wf.write(bytes(mv[:256]))
+        if n:
+            mv = mv[n:]
+        else:
+            _time.sleep_ms(1)
+
 def _wf_tx(cid, d):                   # send bytes to one connection (at most 2048 at a time)
     for i in range(0, len(d), 2048):
         p = d[i:i + 2048]
         _wf_flags.clear()
         _wf.write('AT+CIPSEND=%d,%d\r\n' % (cid, len(p)))
-        if _wf_wait((b'>', b'ERROR', b'link is not valid'), 300) != b'>':
+        r = _wf_wait((b'>', b'ERROR', b'link is not valid'), 2000)
+        if r != b'>':
+            if r is None:
+                # no answer: it may still be waiting for these bytes, and would take every
+                # command after this as data. Give it the bytes so it listens again.
+                _wf_put(p)
+                _wf_wait((b'SEND OK', b'SEND FAIL', b'ERROR'), 2000)
             return False
         _wf_flags.clear()
-        _wf.write(p)
-        if _wf_wait((b'SEND OK', b'SEND FAIL', b'ERROR'), 1000) != b'SEND OK':
+        _wf_put(p)
+        if _wf_wait((b'SEND OK', b'SEND FAIL', b'ERROR'), 2000) != b'SEND OK':
             return False
     return True
 
@@ -2161,7 +2179,9 @@ def _wifi_serve():                    # answer the browsers (every frame, from _
         return
     _wf_busy = True
     try:
-        while _wf_req:
+        for i in range(2):            # at most 2 a frame, so the game keeps running
+            if not _wf_req:
+                break
             cid, line = _wf_req.pop(0)
             _wf_answer(cid, line)
     finally:
